@@ -1109,6 +1109,23 @@ impl Store {
         Ok(found != 0)
     }
 
+    /// True when an upload for `item` was refused because the item is a Revit cloud model. The
+    /// refused job stays (dead) after ACC deletes the item, so this still answers then.
+    pub fn has_cloud_model_refusal(&self, pid: Pid, item: &str) -> Result<bool> {
+        let c = self.conn()?;
+        let mut st = c.prepare_cached(
+            "SELECT last_error FROM outbox WHERE pid = ?1 AND item = ?2 AND kind = 'upload' \
+             AND last_error IS NOT NULL",
+        )?;
+        let rows = st.query_map(params![pid, item], |r| r.get::<_, String>(0))?;
+        for err in rows {
+            if err?.contains(crate::api::dm::CLOUD_MODEL_REFUSAL) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Forget a permanent extension rejection after the user changes the file type.
     /// The caller then queues a fresh upload at the new path. The local item remains.
     pub fn clear_unsupported_job(&self, pid: Pid, item: &str) -> Result<usize> {
