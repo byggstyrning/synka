@@ -6392,6 +6392,9 @@ fn disk_apply(ctx: &Ctx, p: &Project, changes: &[(Option<Item>, Option<Item>)]) 
         .collect();
     let mut protected = HashSet::new();
     let mut protected_ids = Vec::new();
+    // Kept on disk but never adopted: uploading them would replace a deleted cloud model
+    // with an ordinary file in ACC.
+    let mut cloud_models = Vec::new();
     for (old, new) in changes {
         let Some(old) = old.as_ref().filter(|_| new.is_none()) else {
             continue;
@@ -6409,6 +6412,9 @@ fn disk_apply(ctx: &Ctx, p: &Project, changes: &[(Option<Item>, Option<Item>)]) 
         ) || pending
         {
             if let Some(path) = deleted_path(ctx, p, &old.id, &before).filter(|path| exists(path)) {
+                if is_cloud_model(ctx, p.pid, &old.id) {
+                    cloud_models.push(path.clone());
+                }
                 protected.insert(path);
                 protected_ids.push(old.id.clone());
             }
@@ -6457,9 +6463,45 @@ fn disk_apply(ctx: &Ctx, p: &Project, changes: &[(Option<Item>, Option<Item>)]) 
     kept.sort();
     kept.dedup();
     for path in kept {
-        adopt(ctx, p, &path, &mut w);
+        if cloud_models.iter().any(|c| naming::same_path(c, &path)) {
+            cloud_model_stays_local(ctx, p, &path);
+        } else {
+            adopt(ctx, p, &path, &mut w);
+        }
     }
     w
+}
+
+/// An upload of `id` was refused because it is a Revit cloud model (see `CLOUD_MODEL_REFUSAL`).
+fn is_cloud_model(ctx: &Ctx, pid: Pid, id: &str) -> bool {
+    // On a read error, keep the file local: a wrong "no" would upload over a cloud model.
+    ctx.store.has_cloud_model_refusal(pid, id).unwrap_or(true)
+}
+
+/// A local copy of a Revit cloud model whose ACC item was deleted. Uploading it would put an
+/// ordinary .rvt where the cloud model was, so it stays on this computer. Tell the user once.
+fn cloud_model_stays_local(ctx: &Ctx, p: &Project, path: &Path) {
+    static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if told.iter().any(|t| naming::same_path(t, path)) {
+        return;
+    }
+    told.push(path.to_path_buf());
+    drop(told);
+    warn!(
+        "{}: molnmodellen togs bort i ACC, den lokala kopian laddas inte upp: {}",
+        p.name,
+        path.display()
+    );
+    ctx.ui.send(UiMsg::notify(
+        Severity::Warning,
+        format!(
+            "{} var en Revit-molnmodell och togs bort i ACC. Den lokala kopian laddas inte upp \
+             som vanlig fil; den finns kvar på den här datorn. Återställ modellen i ACC eller \
+             spara den som ny fil från Revit.",
+            file_name_of(path)
+        ),
+    ));
 }
 
 /// ACC removed MASS_DELETE or more items in one go (a folder deleted by mistake, or a feed
@@ -7882,7 +7924,16 @@ fn process_local_with_info(
                             _ if !placeholder_is_clean(&info)
                                 && stale_identity(ctx, p, &info.identity, &path) =>
                             {
-                                adopt(ctx, p, &path, &mut w)
+                                // A changed copy of a deleted cloud model must not come back
+                                // as an ordinary file on a later scan either.
+                                let cloud = ph::decode_identity(&info.identity).is_some_and(
+                                    |(_, pid, id)| pid == p.pid && is_cloud_model(ctx, pid, &id),
+                                );
+                                if cloud {
+                                    cloud_model_stays_local(ctx, p, &path)
+                                } else {
+                                    adopt(ctx, p, &path, &mut w)
+                                }
                             }
                             _ => {}
                         }
@@ -12241,6 +12292,62 @@ pub(crate) mod tests {
         let rebound = find_child_local(&f.ctx, f.p.pid, "co.ROOT", "rapid.bin").unwrap();
         assert!(is_local_id(&rebound.id) && rebound.local_state == LocalState::New);
         assert_eq!(jobs(&f), vec![("upload".into(), Some(rebound.id))]);
+    }
+
+    /// A dirty Revit cloud model (its upload was refused) deleted in ACC: the local copy stays,
+    /// but is never re-uploaded as an ordinary file, neither when the delete arrives nor when a
+    /// later scan finds the changed placeholder with its stale identity.
+    #[test]
+    fn remote_delete_of_refused_cloud_model_keeps_file_without_upload() {
+        let f = fixture("remote-delete-cloud-model");
+        let path = f.dir.join("model.rvt");
+        std::fs::write(&path, b"local cloud model cache").unwrap();
+        let mut old = row(&f.p, "LIN-c4r", Some("co.ROOT"), "model.rvt", Kind::File);
+        old.local_state = LocalState::Error;
+        f.ctx.store.upsert_item(&old).unwrap();
+        let job = f
+            .ctx
+            .store
+            .enqueue(
+                f.p.pid,
+                "upload",
+                Some(&old.id),
+                &serde_json::json!({ "path": path }).to_string(),
+            )
+            .unwrap();
+        let refusal = format!(
+            "decode: {}: cannot replace it with an ordinary file upload.",
+            crate::api::dm::CLOUD_MODEL_REFUSAL
+        );
+        f.ctx.store.job_failed(job, now_ms(), &refusal, true).unwrap();
+        assert!(f.ctx.store.has_cloud_model_refusal(f.p.pid, &old.id).unwrap());
+
+        let delta = Delta {
+            deletes: vec![old.id.clone()],
+            ..Default::default()
+        };
+        let applied = f.ctx.store.apply_delta(f.p.pid, &delta).unwrap();
+        let w = disk_apply(&f.ctx, &f.p, &applied.changes);
+        assert!(!w.enqueued, "a deleted cloud model is not uploaded again");
+        assert_eq!(std::fs::read(&path).unwrap(), b"local cloud model cache");
+        assert!(f.ctx.store.item(f.p.pid, &old.id).unwrap().is_none());
+        assert!(find_child_local(&f.ctx, f.p.pid, "co.ROOT", "model.rvt").is_none());
+        assert!(jobs(&f).is_empty());
+
+        // A later scan sees the changed placeholder that still names the deleted item.
+        let info = PlaceholderInfo {
+            identity: ph::encode_identity(Kind::File, f.p.pid, &old.id),
+            in_sync: false,
+            pin_state: PinState::Inherit,
+            hydrated: true,
+            on_disk_size: 23,
+            modified_size: 23,
+        };
+        let w = process_local_with_info(&f.ctx, vec![path.clone()], |_| Ok(Some(info.clone())));
+        assert!(!w.enqueued, "a rescan does not adopt it either");
+        assert!(find_child_local(&f.ctx, f.p.pid, "co.ROOT", "model.rvt").is_none());
+        assert!(jobs(&f).is_empty());
+        assert!(path.exists());
     }
 
     #[test]

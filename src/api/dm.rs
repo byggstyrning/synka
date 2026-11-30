@@ -456,6 +456,10 @@ pub async fn item_web_view(api: &Api, p: &Project, lineage_id: &str) -> Result<S
     web_view(api, &url).await
 }
 
+/// Start of the error that refuses an upload over a Revit cloud model. A dead upload job with
+/// this error marks its item as a cloud model even after the item is gone from ACC.
+pub(crate) const CLOUD_MODEL_REFUSAL: &str = "Revit cloud model (C4RModel)";
+
 /// Upload eligibility belongs to the remote version, not its filename extension.
 /// In particular, a published Revit cloud model cannot be replaced by an OSS file.
 #[derive(Clone, Debug, Default)]
@@ -499,7 +503,7 @@ impl UploadInfo {
 
     pub(crate) fn ensure_writable(&self) -> Result<(), ApiError> {
         if self.cloud_model {
-            return Err(decode("Revit cloud model (C4RModel): cannot replace it with an ordinary file upload. Open and synchronize the cloud model through Revit; local changes remain on this computer."));
+            return Err(decode(format!("{CLOUD_MODEL_REFUSAL}: cannot replace it with an ordinary file upload. Open and synchronize the cloud model through Revit; local changes remain on this computer.")));
         }
         if let Some(mime) = self.mime_type() {
             let essence = mime.split(';').next().unwrap_or_default().trim();
