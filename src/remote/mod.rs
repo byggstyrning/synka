@@ -687,6 +687,7 @@ mod tests {
             interaxo_api: Api::new(http, auth),
             ui,
             throttle: Default::default(),
+            budget: Default::default(),
         };
         Fixture {
             ctx,

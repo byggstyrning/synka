@@ -36,6 +36,8 @@ pub struct Ctx {
     pub ui: UiSender,
     /// Providers paused after HTTP 429 (see `crate::sync::throttle`).
     pub throttle: crate::sync::throttle::Throttle,
+    /// Listing slots of polls per provider (see `crate::sync::budget`).
+    pub budget: crate::sync::budget::Budget,
 }
 
 impl Ctx {

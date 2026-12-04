@@ -168,6 +168,7 @@ fn run() -> anyhow::Result<()> {
         interaxo_api,
         ui,
         throttle: Default::default(),
+        budget: Default::default(),
     });
     shell::set_context(ctx.clone());
 

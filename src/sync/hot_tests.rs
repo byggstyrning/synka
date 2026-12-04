@@ -284,7 +284,10 @@ async fn an_item_that_left_an_active_folder_is_looked_for_in_the_quiet_ones() {
         "folder 2 lost an item, so every folder is listed"
     );
     assert!(
-        !sb.engine.st().hot.full_due(pid, Instant::now()),
+        !sb.engine
+            .st()
+            .hot
+            .full_due(pid, Instant::now(), hot::full_every(Provider::StreamBim, FOLDERS)),
         "that was a full walk"
     );
     sb.f.ctx.store.apply_delta(pid, &delta).unwrap();

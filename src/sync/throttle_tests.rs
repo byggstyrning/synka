@@ -119,16 +119,55 @@ async fn a_good_walk_lists_every_folder() {
     let server = acc(200).await;
     let f = walked("throttle-good", &server);
     let engine = Engine::new(f.ctx.clone());
-    // ACC has no per-folder tiers (only StreamBIM does): every walk lists every folder.
-    engine.walk_delta(&f.p).await.unwrap();
-    assert_eq!(listings(&server), FOLDERS + 1);
+    // The first poll after start lists every folder and the top folder.
     assert!(engine.poll_project(f.p.pid).await.unwrap(), "it asked ACC");
-    assert_eq!(
-        listings(&server),
-        2 * (FOLDERS + 1),
-        "every folder and the top folder"
-    );
+    assert_eq!(listings(&server), FOLDERS + 1);
     assert!(f.ctx.throttle.remaining(Provider::Acc).is_none());
+}
+
+/// A fake ACC whose top folder holds the FOLDERS folders of `walked`; they are empty.
+async fn acc_tree() -> Server {
+    Server::new(move |r, _| {
+        if r.target.contains("fs.folder%3Aco.ROOT/contents") {
+            let data: Vec<Value> = (0..FOLDERS)
+                .map(|i| {
+                    json!({"type": "folders", "id": format!("urn:adsk.wipemea:fs.folder:co.F{i}"),
+                           "attributes": {"name": format!("Mapp {i}"), "hidden": false}})
+                })
+                .collect();
+            Fault::reply(200, json!({ "data": data }).to_string())
+        } else if r.target.contains("/contents") {
+            Fault::reply(200, r#"{"data":[]}"#)
+        } else {
+            Fault::reply(404, "{}")
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn between_full_walks_acc_lists_only_the_active_folders() {
+    let server = acc_tree().await;
+    let f = walked("throttle-tiers", &server);
+    let pid = f.p.pid;
+    let engine = Engine::new(f.ctx.clone());
+    let (delta, _) = engine.walk_delta(&f.p).await.unwrap();
+    assert_eq!(listings(&server), FOLDERS + 1, "the first walk lists everything");
+    f.ctx.store.apply_delta(pid, &delta).unwrap();
+
+    let (_, asked) = engine.walk_delta(&f.p).await.unwrap();
+    assert!(!asked, "nothing is active: ACC is not asked");
+    assert_eq!(listings(&server), FOLDERS + 1);
+
+    // The user opens folder 3 in Explorer.
+    engine.touch_at(pid, Spot::Folder("co.F3".into()));
+    engine.walk_delta(&f.p).await.unwrap();
+    assert_eq!(listings(&server), FOLDERS + 2, "only that folder");
+
+    // "Sync now" lists everything again.
+    engine.st().hot.want_full(pid);
+    engine.walk_delta(&f.p).await.unwrap();
+    assert_eq!(listings(&server), 2 * (FOLDERS + 1) + 1);
 }
 
 #[tokio::test]

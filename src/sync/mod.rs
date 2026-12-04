@@ -53,6 +53,7 @@
 //!
 //! Status: UiMsg::Status throttled to <= 2 per second, Swedish text.
 
+pub mod budget;
 mod hot;
 pub mod ignore;
 pub mod naming;
@@ -1803,9 +1804,10 @@ impl Engine {
         if !hot::per_folder(p.provider) {
             return Ok((folders, Vec::new()));
         }
+        let every = hot::full_every(p.provider, folders.len());
         let spots = {
             let mut st = self.st();
-            if st.hot.full_due(p.pid, now) {
+            if st.hot.full_due(p.pid, now, every) {
                 return Ok((folders, Vec::new()));
             }
             st.hot.active(p.pid, now)
@@ -1835,6 +1837,12 @@ impl Engine {
                 let cache = cache.clone();
                 async move {
                     // Another poll of this provider got 429 meanwhile: stop before asking.
+                    if ctx.throttle.remaining(p.provider).is_some() {
+                        return Err(throttle::Paused(p.provider).into());
+                    }
+                    // The install's share of the provider's limit, and the 429 check again:
+                    // the wait can be long.
+                    ctx.budget.take(p.provider).await;
                     if ctx.throttle.remaining(p.provider).is_some() {
                         return Err(throttle::Paused(p.provider).into());
                     }
@@ -10588,6 +10596,7 @@ pub(crate) mod tests {
             interaxo_api,
             ui,
             throttle: Default::default(),
+            budget: Default::default(),
         });
         let mut p = Project {
             pid: 0,
@@ -11655,6 +11664,7 @@ pub(crate) mod tests {
             interaxo_api: f.ctx.interaxo_api.clone(),
             ui: f.ctx.ui.clone(),
             throttle: Default::default(),
+            budget: Default::default(),
         };
         assert_eq!(relocate::forget_old_root(&ctx2), None);
         assert!(!old.exists(), "the empty old root is removed");

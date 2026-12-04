@@ -1,20 +1,25 @@
-//! Per-folder poll tiers, for StreamBIM.
+//! Per-folder poll tiers, for StreamBIM and ACC.
 //!
 //! StreamBIM asks clients not to poll hard (docs/specs/streambim-endpoints.md §10.1), and each
-//! folder costs at least two requests (its subfolders, then its documents). So between full walks
-//! a StreamBIM poll lists only the folders where something happened in the last ACTIVE_WINDOW:
+//! folder costs a request. ACC allows 300 folder listings a minute for every install of the app
+//! together, and one install with two large projects listed more than that on its own (see
+//! `budget`). So between full walks a poll lists only the folders where something happened in the
+//! last ACTIVE_WINDOW:
 //!
 //! - the user opened the folder in Explorer, or opened, saved, renamed or deleted something in it;
 //! - a poll found a remote change in it.
 //!
-//! Every populated folder is still listed at least every FULL_EVERY (the default tier's 300 s),
-//! after "Sync now" and on the first poll after start. When a poll finds that an item has left an
+//! Every populated folder is still listed at least every `full_every`, after "Sync now" and on the
+//! first poll after start. For StreamBIM that is FULL_EVERY (the default tier's 300 s). For ACC it
+//! grows with the folder count, so full walks take at most a third of the install's budget: a
+//! remote change in a folder nobody works in shows up within 15 to 60 minutes. When a poll finds that an item has left an
 //! active folder, it lists the quiet folders too before it applies anything. The item may have
 //! moved into one of them, and only a full listing keeps that a move. Otherwise it would be
 //! deleted locally and come back as a new item at the next full walk.
 //!
 //! The project's own tier (`interval_secs`) still decides when it polls.
 
+use super::budget::ACC_PER_MIN;
 use super::ACTIVE_WINDOW;
 use crate::model::{Pid, Provider};
 use crate::store::Store;
@@ -23,8 +28,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Every populated folder is listed at least this often.
+/// Every populated StreamBIM folder is listed at least this often.
 pub(crate) const FULL_EVERY: Duration = Duration::from_secs(300);
+/// The bounds of an ACC project's full walk interval.
+const ACC_FULL_MIN: Duration = Duration::from_secs(15 * 60);
+const ACC_FULL_MAX: Duration = Duration::from_secs(60 * 60);
 /// A poll can come up to 10 % early (jitter). A full walk this close to due is done now, so a
 /// project on the 300 s tier lists everything on every poll.
 const EARLY: Duration = Duration::from_secs(30);
@@ -33,7 +41,20 @@ const PRUNE_AT: usize = 64;
 
 /// True for the providers whose polls list only active folders between full walks.
 pub(crate) fn per_folder(provider: Provider) -> bool {
-    provider == Provider::StreamBim
+    matches!(provider, Provider::StreamBim | Provider::Acc)
+}
+
+/// How often a project of `provider` with `folders` populated folders lists all of them. For
+/// ACC: three times what one full walk takes at the install's budget, between 15 and 60 minutes.
+/// 970 folders take about 10 minutes, so they are walked every 29 minutes.
+pub(crate) fn full_every(provider: Provider, folders: usize) -> Duration {
+    match provider {
+        Provider::Acc => {
+            let walk = Duration::from_secs(60) * folders as u32 / ACC_PER_MIN;
+            (walk * 3).clamp(ACC_FULL_MIN, ACC_FULL_MAX)
+        }
+        Provider::StreamBim | Provider::Interaxo => FULL_EVERY,
+    }
 }
 
 /// Where something happened in a project.
@@ -74,11 +95,12 @@ impl Hot {
         out
     }
 
-    /// True when the next poll of `pid` must list every populated folder.
-    pub fn full_due(&self, pid: Pid, now: Instant) -> bool {
+    /// True when the next poll of `pid` must list every populated folder: its last full walk is
+    /// `every` old (`full_every`), or there was none.
+    pub fn full_due(&self, pid: Pid, now: Instant, every: Duration) -> bool {
         self.full_at
             .get(&pid)
-            .is_none_or(|at| now.saturating_duration_since(*at) + EARLY >= FULL_EVERY)
+            .is_none_or(|at| now.saturating_duration_since(*at) + EARLY >= every)
     }
 
     /// A walk that started at `at` listed every populated folder of `pid`.
@@ -161,28 +183,39 @@ mod tests {
     fn a_full_walk_is_due_every_five_minutes_and_after_sync_now() {
         let mut hot = Hot::default();
         let t0 = Instant::now();
-        assert!(hot.full_due(1, t0), "the first poll lists everything");
+        assert!(hot.full_due(1, t0, FULL_EVERY), "the first poll lists everything");
         hot.walked_all(1, t0);
         for s in [0, 30, 120, 269] {
-            assert!(!hot.full_due(1, t0 + Duration::from_secs(s)), "{s} s");
+            assert!(!hot.full_due(1, t0 + Duration::from_secs(s), FULL_EVERY), "{s} s");
         }
         // The 300 s tier comes up to 30 s early and still lists everything.
-        assert!(hot.full_due(1, t0 + Duration::from_secs(270)));
-        assert!(hot.full_due(1, t0 + FULL_EVERY));
-        assert!(hot.full_due(2, t0), "another project has its own walk");
+        assert!(hot.full_due(1, t0 + Duration::from_secs(270), FULL_EVERY));
+        assert!(hot.full_due(1, t0 + FULL_EVERY, FULL_EVERY));
+        assert!(hot.full_due(2, t0, FULL_EVERY), "another project has its own walk");
         hot.want_full(1);
-        assert!(hot.full_due(1, t0));
+        assert!(hot.full_due(1, t0, FULL_EVERY));
         hot.walked_all(1, t0);
         hot.touch(1, f("7"), t0);
         hot.forget(1);
-        assert!(hot.full_due(1, t0));
+        assert!(hot.full_due(1, t0, FULL_EVERY));
         assert!(hot.active(1, t0).is_empty());
     }
 
     #[test]
-    fn only_streambim_has_per_folder_tiers() {
+    fn streambim_and_acc_have_per_folder_tiers() {
         assert!(per_folder(Provider::StreamBim));
-        assert!(!per_folder(Provider::Acc));
+        assert!(per_folder(Provider::Acc));
         assert!(!per_folder(Provider::Interaxo));
+    }
+
+    #[test]
+    fn an_acc_full_walk_interval_grows_with_its_folders() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(full_every(Provider::StreamBim, 5000), FULL_EVERY);
+        assert_eq!(full_every(Provider::Acc, 7), min(15), "a small project: the floor");
+        // 973 folders take 9.7 minutes at 100 a minute; three times that.
+        let opera = full_every(Provider::Acc, 973);
+        assert!(opera > min(29) && opera < min(30), "{opera:?}");
+        assert_eq!(full_every(Provider::Acc, 20_000), min(60), "the ceiling");
     }
 }
