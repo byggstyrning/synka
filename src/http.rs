@@ -18,6 +18,8 @@ use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -278,6 +280,7 @@ impl Api {
             }
 
             let started = Instant::now();
+            count_attempt();
             let resp = match rb.send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -454,6 +457,26 @@ fn log_endpoint(url: &str) -> String {
         })
         .collect();
     format!("{path}?{}", params.join("&"))
+}
+
+tokio::task_local! {
+    /// The request attempts made inside `counted`.
+    static ATTEMPTS: Arc<AtomicU64>;
+}
+
+/// Run `f` and count the HTTP attempts it makes (retries included), as the server sees them.
+/// Only requests made in this task count: work handed to `tokio::spawn` does not. A count
+/// inside another one adds to it too.
+pub async fn counted<F: Future>(f: F) -> (F::Output, u64) {
+    let attempts = Arc::new(AtomicU64::new(0));
+    let out = ATTEMPTS.scope(attempts.clone(), f).await;
+    let n = attempts.load(Ordering::Relaxed);
+    let _ = ATTEMPTS.try_with(|outer| outer.fetch_add(n, Ordering::Relaxed));
+    (out, n)
+}
+
+fn count_attempt() {
+    let _ = ATTEMPTS.try_with(|n| n.fetch_add(1, Ordering::Relaxed));
 }
 
 fn retryable(status: StatusCode) -> bool {

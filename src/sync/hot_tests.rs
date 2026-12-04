@@ -328,6 +328,17 @@ fn doc_listings(sb: &Sb, before: usize) -> usize {
 }
 
 #[tokio::test]
+async fn a_walk_counts_the_requests_it_made() {
+    let sb = setup("hot-count").await;
+    let before = sb.server.count();
+    let ((_, asked), requests) =
+        crate::http::counted(async { sb.engine.walk_delta(&sb.p).await.unwrap() }).await;
+    assert!(asked);
+    assert_eq!(requests as usize, sb.server.count() - before);
+    assert_eq!(requests as usize, FOLDERS + 2, "9 subfolder requests and 1 document page");
+}
+
+#[tokio::test]
 async fn a_full_walk_lists_the_documents_once_not_once_per_folder() {
     let sb = setup("hot-flat").await;
     {

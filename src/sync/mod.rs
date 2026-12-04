@@ -1704,6 +1704,34 @@ impl Engine {
     /// walks, a provider with per-folder tiers lists only its active folders (`hot`). The bool is
     /// true when some folder was listed.
     async fn walk_delta(self: &Arc<Self>, p: &Project) -> Result<(Delta, bool)> {
+        let started = Instant::now();
+        let (res, requests) = crate::http::counted(self.walk_listing(p)).await;
+        let ms = started.elapsed().as_millis() as u64;
+        match res {
+            Ok((delta, asked, folders, full)) => {
+                if asked {
+                    info!(
+                        project = %p.name,
+                        folders,
+                        requests,
+                        ms,
+                        full,
+                        changes = delta.upserts.len() + delta.deletes.len(),
+                        "genomgång klar"
+                    );
+                }
+                Ok((delta, asked))
+            }
+            Err(e) => {
+                info!(project = %p.name, requests, ms, "genomgången avbröts");
+                Err(e)
+            }
+        }
+    }
+
+    /// `walk_delta` without the summary: also the number of folders listed, and whether that
+    /// was every folder.
+    async fn walk_listing(self: &Arc<Self>, p: &Project) -> Result<(Delta, bool, usize, bool)> {
         let pid = p.pid;
         let started = Instant::now();
         // Local-only folders (temporary "local-" ids, not yet created in ACC) have nothing
@@ -1727,6 +1755,7 @@ impl Engine {
             full = true;
         }
         let asked = !listed.is_empty();
+        let folders = listed.len();
         let mut out = Delta::default();
         let now = Instant::now();
         let mut st = self.st();
@@ -1741,7 +1770,7 @@ impl Engine {
             out.upserts.extend(d.upserts);
             out.deletes.extend(d.deletes);
         }
-        Ok((out, asked))
+        Ok((out, asked, folders, full))
     }
 
     /// True when `listed` reports an item gone that the delta would delete. A move or rename of
