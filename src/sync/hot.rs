@@ -17,6 +17,10 @@
 //! moved into one of them, and only a full listing keeps that a move. Otherwise it would be
 //! deleted locally and come back as a new item at the next full walk.
 //!
+//! A StreamBIM project with a `since` cursor lists no folders between full walks: it asks the
+//! server what changed since the cursor instead (two requests), and walks in full every
+//! SINCE_FULL_EVERY. See `since_poll` in the sync module.
+//!
 //! The project's own tier (`interval_secs`) still decides when it polls.
 
 use super::budget;
@@ -34,6 +38,9 @@ pub(crate) const FULL_EVERY: Duration = Duration::from_secs(300);
 const ACC_FULL_MIN: Duration = Duration::from_secs(15 * 60);
 /// The longest full walk interval.
 const FULL_MAX: Duration = Duration::from_secs(60 * 60);
+/// How often a StreamBIM project that asks `since` between full walks still lists every
+/// populated folder: a safety net, since `since` cannot see into a deleted or restored folder.
+pub(crate) const SINCE_FULL_EVERY: Duration = FULL_MAX;
 /// A poll can come up to 10 % early (jitter). A full walk this close to due is done now, so a
 /// project on the 300 s tier lists everything on every poll.
 const EARLY: Duration = Duration::from_secs(30);

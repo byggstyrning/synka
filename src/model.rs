@@ -259,7 +259,8 @@ pub struct Delta {
     pub upserts: Vec<Item>,
     /// Removed item ids.
     pub deletes: Vec<String>,
-    /// New cursor to persist together with the changes (DesktopSync only).
+    /// New cursor to persist together with the changes: ACC's DesktopSync feed, or a StreamBIM
+    /// `since` cursor ("sb:<epoch ns>") from a full walk or a `since` poll.
     pub new_cursor: Option<String>,
     /// Server said our cursor is invalid: wipe and re-enumerate.
     pub reset: bool,

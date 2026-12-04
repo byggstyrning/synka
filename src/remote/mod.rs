@@ -237,7 +237,25 @@ pub async fn folder_contents(
 /// the walk lists the documents once and groups them by folder.
 #[derive(Default)]
 pub struct WalkCache {
-    streambim_docs: tokio::sync::OnceCell<streambim::DocsByFolder>,
+    streambim_docs: tokio::sync::OnceCell<(streambim::DocsByFolder, Option<String>)>,
+}
+
+impl WalkCache {
+    /// The StreamBIM documents listing's `meta.timestamp`, when this walk made that listing:
+    /// the `since` cursor for the polls after the walk.
+    pub fn streambim_timestamp(&self) -> Option<String> {
+        self.streambim_docs.get().and_then(|(_, t)| t.clone())
+    }
+}
+
+/// What changed in a StreamBIM project since `since` (epoch ns). See `streambim::changes_since`.
+pub async fn streambim_changes(
+    ctx: &Ctx,
+    p: &Project,
+    since: i64,
+) -> Result<streambim::Changes, ApiError> {
+    let account = streambim_account(ctx, p)?;
+    streambim::changes_since(&account.api, p, since).await
 }
 
 /// `folder_contents` as one folder of a walk, sharing `cache` with the walk's other folders.
@@ -250,7 +268,7 @@ pub async fn walk_folder_contents(
     match p.provider {
         Provider::StreamBim => {
             let account = streambim_account(ctx, p)?;
-            let docs = cache
+            let (docs, _) = cache
                 .streambim_docs
                 .get_or_try_init(|| streambim::project_documents(&account.api, p))
                 .await?;

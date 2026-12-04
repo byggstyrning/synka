@@ -274,7 +274,7 @@ pub async fn folder_contents(
     let root = jsonapi_root(&meta);
     let mut out = subfolders(api, p, &root, folder_id).await?;
     let filter = format!("filter%5BfolderId%5D={}&", dm::pct(folder_id));
-    for row in live_documents(api, &root, &filter).await? {
+    for row in live_documents(api, &root, &filter).await?.0 {
         if moved_away(&row, folder_id) {
             continue;
         }
@@ -290,17 +290,118 @@ pub type DocsByFolder = HashMap<String, Vec<Item>>;
 /// Every live document of the project in one paged listing (`page[limit]` 500), grouped by
 /// `relationships.parent`. For Nobel (about 2,100 documents) that is 5 requests, where listing
 /// each folder on its own costs 5 per folder.
-pub async fn project_documents(api: &Api, p: &Project) -> Result<DocsByFolder, ApiError> {
+///
+/// Also the server's `meta.timestamp` of the first page (epoch ns), when it gave one: the cursor
+/// for `changes_since` after a walk built on this listing.
+pub async fn project_documents(
+    api: &Api,
+    p: &Project,
+) -> Result<(DocsByFolder, Option<String>), ApiError> {
     let meta = parse_meta(p.meta.as_deref())?;
     let root = jsonapi_root(&meta);
     let mut out = DocsByFolder::new();
-    for row in live_documents(api, &root, "").await? {
+    let (rows, timestamp) = live_documents(api, &root, "").await?;
+    for row in rows {
         let parent = rel_id(&row, "parent").unwrap_or_else(|| ROOT_ID.to_string());
         if let Some(item) = doc_listed(p.pid, &row, &parent) {
             out.entry(parent).or_default().push(item);
         }
     }
+    Ok((out, timestamp))
+}
+
+/// One row of `changes_since`: an item as it is now, and whether it is deleted.
+#[derive(Debug, Clone)]
+pub struct Changed {
+    pub item: Item,
+    pub deleted: bool,
+}
+
+/// What `changes_since` found.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub folders: Vec<Changed>,
+    pub documents: Vec<Changed>,
+    /// The server's `meta.timestamp` (epoch ns) of the documents answer: the next cursor.
+    pub timestamp: String,
+}
+
+/// The folders and documents whose `last-modified` is `since` (epoch ns) or later, live and
+/// deleted: one documents listing (paged, usually one page) and one folders listing.
+///
+/// Measured live 2026-12-04 (docs/specs/streambim-endpoints.md §5.6): creates, renames, new
+/// revisions, moves and deletes of documents show here, and creates, renames and deletes of
+/// folders. A folder delete or restore does NOT show the documents and subfolders inside it:
+/// the caller handles a folder's subtree itself. The root folder's row is left out (its
+/// `last-modified` follows every upload below it, and its name is not ours).
+pub async fn changes_since(api: &Api, p: &Project, since: i64) -> Result<Changes, ApiError> {
+    let meta = parse_meta(p.meta.as_deref())?;
+    let root = jsonapi_root(&meta);
+    let mut out = Changes::default();
+    let mut seen = HashSet::new();
+    let mut skip = 0usize;
+    let mut stamp = None;
+    for _ in 0..MAX_DOC_PAGES {
+        let url = format!(
+            "{root}/documents?filter%5Bsince%5D={since}&page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
+        );
+        let doc = get_json(api, &url).await?;
+        if stamp.is_none() {
+            stamp = Some(
+                meta_timestamp(&doc)
+                    .ok_or_else(|| decode("svaret från StreamBIM saknar meta.timestamp"))?,
+            );
+        }
+        let rows = resource_list(&doc)?;
+        for row in rows {
+            if res_id(row).is_some_and(|id| !seen.insert(id)) {
+                continue;
+            }
+            let Some(mut item) = file_item(p.pid, row, Some(ROOT_ID)) else {
+                continue;
+            };
+            // A shortcut name is never listed: to us it is as good as gone.
+            let deleted = attr_flag(row, "is-deleted") || dm::skip_name(&item.name);
+            item.parent.get_or_insert_with(|| ROOT_ID.to_string());
+            out.documents.push(Changed { item, deleted });
+        }
+        skip += rows.len();
+        let more = match doc.pointer("/meta/total").and_then(Value::as_u64) {
+            Some(total) => !rows.is_empty() && (skip as u64) < total,
+            None => !rows.is_empty(),
+        };
+        if !more {
+            break;
+        }
+    }
+    out.timestamp = stamp.unwrap_or_default();
+    // The folders listing ignores paging: one answer holds every folder that changed.
+    let doc = get_json(api, &format!("{root}/folders?filter%5Bsince%5D={since}")).await?;
+    for row in resource_list(&doc)? {
+        let parent = match rel_id(row, "parent") {
+            Some(parent) => parent,
+            None => continue,
+        };
+        if res_id(row).as_deref() == Some(ROOT_ID) {
+            continue;
+        }
+        let deleted = attr_flag(row, "is-deleted");
+        if let Some(item) = folder_item(p.pid, row, &parent, None) {
+            out.folders.push(Changed { item, deleted });
+        }
+    }
     Ok(out)
+}
+
+/// `meta.timestamp` of a documents answer: a string of digits (epoch ns), or a number.
+fn meta_timestamp(doc: &Value) -> Option<String> {
+    let v = doc.pointer("/meta/timestamp")?;
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then_some(text)
 }
 
 /// `folder_contents` with the documents taken from `docs` (`project_documents`): one request,
@@ -352,17 +453,25 @@ fn doc_listed(pid: Pid, row: &Value, parent: &str) -> Option<Item> {
 }
 
 /// The rows of the document listing with `filter` (empty, or ending in '&'), without deleted
-/// rows. Pages run to `meta.total` when the reply has it, else to the first empty page. A row
-/// that comes again on a later page is read once.
-async fn live_documents(api: &Api, root: &str, filter: &str) -> Result<Vec<Value>, ApiError> {
+/// rows, and the first page's `meta.timestamp`. Pages run to `meta.total` when the reply has
+/// it, else to the first empty page. A row that comes again on a later page is read once.
+async fn live_documents(
+    api: &Api,
+    root: &str,
+    filter: &str,
+) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut skip = 0usize;
+    let mut stamp = None;
     for _ in 0..MAX_DOC_PAGES {
         let url = format!(
             "{root}/documents?{filter}filter%5BisDeleted%5D=false&page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
         );
         let doc = get_json(api, &url).await?;
+        if skip == 0 {
+            stamp = meta_timestamp(&doc);
+        }
         let rows = resource_list(&doc)?;
         for row in rows {
             if res_id(row).is_some_and(|id| !seen.insert(id)) {
@@ -378,7 +487,7 @@ async fn live_documents(api: &Api, root: &str, filter: &str) -> Result<Vec<Value
             None => !rows.is_empty(),
         };
         if !more {
-            return Ok(out);
+            return Ok((out, stamp));
         }
     }
     Err(user_error(
@@ -440,7 +549,7 @@ pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocume
         }
     }
 
-    for row in live_documents(api, &root, "").await? {
+    for row in live_documents(api, &root, "").await?.0 {
         if is_pdf(&row) && aligned(&row) {
             add(&row, true);
         }
@@ -1718,6 +1827,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changes_since_reads_documents_and_folders_once_and_gives_the_next_cursor() {
+        let server = Server::new(|req, _| {
+            let t = req.target.as_str();
+            if t == "/project-1552/api/v1/v2/folders?filter%5Bsince%5D=1000" {
+                return reply(
+                    200,
+                    json!({"data": [
+                        {"id": "0", "type": "folders", "attributes": {"name": "root"}},
+                        {"id": "8", "type": "folders", "attributes": {"name": "Ritningar"},
+                         "relationships": {"parent": {"data": {"id": "0", "type": "folders"}}}},
+                        {"id": "9", "type": "folders",
+                         "attributes": {"name": "Gammal", "is-deleted": true},
+                         "relationships": {"parent": {"data": {"id": "8", "type": "folders"}}}},
+                    ]}),
+                );
+            }
+            if t.starts_with("/project-1552/api/v1/v2/documents?filter%5Bsince%5D=1000&")
+                && !t.contains("isDeleted")
+            {
+                let row = |id: &str, name: &str, deleted: bool| {
+                    json!({"id": id, "type": "documents",
+                        "attributes": {"filename": name, "revision": 2, "is-deleted": deleted},
+                        "relationships": {"parent": {"data": {"id": "8", "type": "folders"}}}})
+                };
+                return reply(
+                    200,
+                    json!({"data": [
+                        row("1", "a.pdf", false),
+                        row("2", "borta.pdf", true),
+                        row("3", "Genväg.url", false),
+                    ], "meta": {"total": 3, "timestamp": "1796416897349602554"}}),
+                );
+            }
+            reply(500, json!({"errors": [{"detail": "unexpected"}]}))
+        })
+        .await;
+        let api = api_for(&server);
+        let p = project(&server.origin);
+        let changes = changes_since(&api, &p, 1000).await.unwrap();
+        assert_eq!(changes.timestamp, "1796416897349602554");
+        let docs: Vec<(&str, bool)> = changes
+            .documents
+            .iter()
+            .map(|c| (c.item.id.as_str(), c.deleted))
+            .collect();
+        assert_eq!(
+            docs,
+            [("d1", false), ("d2", true), ("d3", true)],
+            "a shortcut name counts as gone"
+        );
+        let folders: Vec<(&str, bool)> = changes
+            .folders
+            .iter()
+            .map(|c| (c.item.id.as_str(), c.deleted))
+            .collect();
+        assert_eq!(
+            folders,
+            [("8", false), ("9", true)],
+            "the root row is left out"
+        );
+        assert_eq!(changes.folders[1].item.parent.as_deref(), Some("8"));
+        assert_eq!(server.count(), 2, "one documents page, one folders answer");
+    }
+
+    #[tokio::test]
+    async fn changes_since_without_a_server_timestamp_is_an_error() {
+        let server =
+            Server::new(|_, _| reply(200, json!({"data": [], "meta": {"total": 0}}))).await;
+        let api = api_for(&server);
+        let p = project(&server.origin);
+        assert!(changes_since(&api, &p, 1000).await.is_err());
+    }
+
+    #[test]
+    fn a_meta_timestamp_is_digits_as_a_string_or_a_number() {
+        assert_eq!(
+            meta_timestamp(&json!({"meta": {"timestamp": "1796416897349602554"}})).as_deref(),
+            Some("1796416897349602554")
+        );
+        assert_eq!(
+            meta_timestamp(&json!({"meta": {"timestamp": 42}})).as_deref(),
+            Some("42")
+        );
+        assert_eq!(meta_timestamp(&json!({"meta": {"timestamp": "12a"}})), None);
+        assert_eq!(meta_timestamp(&json!({"meta": {}})), None);
+    }
+
+    #[tokio::test]
     async fn project_documents_groups_one_flat_listing_by_folder() {
         let server = Server::new(|req, _| {
             let t = req.target.as_str();
@@ -1754,7 +1951,7 @@ mod tests {
         .await;
         let api = api_for(&server);
         let p = project(&server.origin);
-        let docs = project_documents(&api, &p).await.unwrap();
+        let (docs, _) = project_documents(&api, &p).await.unwrap();
 
         let ids = |folder: &str| -> Vec<String> {
             docs.get(folder)

@@ -70,6 +70,8 @@ mod change_source_tests;
 #[cfg(test)]
 mod hot_tests;
 #[cfg(test)]
+mod since_tests;
+#[cfg(test)]
 mod local_inspection_tests;
 #[cfg(test)]
 mod provider_tests;
@@ -1709,14 +1711,14 @@ impl Engine {
         let (res, requests) = crate::http::counted(self.walk_listing(p)).await;
         let ms = started.elapsed().as_millis() as u64;
         match res {
-            Ok((delta, asked, folders, full)) => {
+            Ok((delta, asked, folders, kind)) => {
                 if asked {
                     info!(
                         project = %p.name,
                         folders,
                         requests,
                         ms,
-                        full,
+                        kind = kind.label(),
                         changes = delta.upserts.len() + delta.deletes.len(),
                         "genomgång klar"
                     );
@@ -1730,9 +1732,9 @@ impl Engine {
         }
     }
 
-    /// `walk_delta` without the summary: also the number of folders listed, and whether that
-    /// was every folder.
-    async fn walk_listing(self: &Arc<Self>, p: &Project) -> Result<(Delta, bool, usize, bool)> {
+    /// `walk_delta` without the summary: also the number of folders listed, and what kind of
+    /// walk it was.
+    async fn walk_listing(self: &Arc<Self>, p: &Project) -> Result<(Delta, bool, usize, WalkKind)> {
         let pid = p.pid;
         let started = Instant::now();
         // Local-only folders (temporary "local-" ids, not yet created in ACC) have nothing
@@ -1742,6 +1744,9 @@ impl Engine {
             .into_iter()
             .filter(|f| !is_local_id(&f.id) && f.local_state != LocalState::New)
             .collect();
+        if let Some(delta) = self.since_poll(p, &folders, started).await? {
+            return Ok((delta, true, 0, WalkKind::Since));
+        }
         let (first, quiet) = self.active_folders(p, folders, started).await?;
         // StreamBIM's documents are listed once per walk, not once per folder.
         let cache = Arc::new(remote::WalkCache::default());
@@ -1762,6 +1767,10 @@ impl Engine {
         let mut st = self.st();
         if full {
             st.hot.walked_all(pid, started);
+            // The documents listing of this walk is where the next `since` poll starts.
+            if p.provider == Provider::StreamBim {
+                out.new_cursor = cache.streambim_timestamp().map(|t| since_cursor_text(&t));
+            }
         }
         for (folder, d) in listed {
             // Someone works here: keep listing it while the project is on a fast tier.
@@ -1771,7 +1780,65 @@ impl Engine {
             out.upserts.extend(d.upserts);
             out.deletes.extend(d.deletes);
         }
-        Ok((out, asked, folders, full))
+        let kind = if full {
+            WalkKind::Full
+        } else {
+            WalkKind::Active
+        };
+        Ok((out, asked, folders, kind))
+    }
+
+    /// Between full walks, a StreamBIM project with a cursor (from its last full walk or `since`
+    /// poll) asks the server what changed since then: two requests, whatever the number of
+    /// folders. None when this poll must list folders: another provider, no cursor yet, or a
+    /// full walk is due (every SINCE_FULL_EVERY, after "Sync now", first poll after start).
+    ///
+    /// Only what is in a populated folder counts, as with a folder listing: an item that moved
+    /// out of them, or is deleted, is deleted here. A deleted folder takes its subtree with it
+    /// (`apply_delta` deletes subtrees), which matters because StreamBIM does not report the
+    /// documents and subfolders inside a deleted folder (spec §5.6).
+    async fn since_poll(
+        self: &Arc<Self>,
+        p: &Project,
+        folders: &[Item],
+        now: Instant,
+    ) -> Result<Option<Delta>> {
+        // Nothing opened, nothing to ask about: the (empty) walk costs no request.
+        if p.provider != Provider::StreamBim || folders.is_empty() {
+            return Ok(None);
+        }
+        let Some(cursor) = p.cursor.as_deref().and_then(since_cursor) else {
+            return Ok(None);
+        };
+        if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
+            return Ok(None);
+        }
+        // Two requests (documents, folders): two slots of the install's budget.
+        for _ in 0..2 {
+            if self.ctx.throttle.remaining(p.provider).is_some() {
+                return Err(throttle::Paused(p.provider).into());
+            }
+            self.ctx.budget.take(p.provider).await;
+        }
+        if self.ctx.throttle.remaining(p.provider).is_some() {
+            return Err(throttle::Paused(p.provider).into());
+        }
+        let changes =
+            remote::streambim_changes(&self.ctx, p, cursor.saturating_sub(SINCE_MARGIN_NS)).await?;
+        let populated: HashSet<String> = folders.iter().map(|f| f.id.clone()).collect();
+        let pid = p.pid;
+        let timestamp = changes.timestamp.clone();
+        let (mut delta, touched) =
+            db(&self.ctx, move |s| since_delta(s, pid, &populated, changes)).await?;
+        if !timestamp.is_empty() {
+            delta.new_cursor = Some(since_cursor_text(&timestamp));
+        }
+        let now = Instant::now();
+        let mut st = self.st();
+        for folder in touched {
+            st.hot.touch(pid, Spot::Folder(folder), now);
+        }
+        Ok(Some(delta))
     }
 
     /// True when `listed` reports an item gone that the delta would delete. A move or rename of
@@ -6358,6 +6425,86 @@ fn segment_plan(start: u64, total: u64, ranged: bool) -> Vec<(u64, u64)> {
     plan
 }
 
+/// True when the listed row `r` says something the DB row `l` does not (the fields only this
+/// computer keeps are not compared).
+fn listed_changed(l: &Item, r: &Item) -> bool {
+    let mut r2 = r.clone();
+    r2.local_state = l.local_state;
+    r2.base_version = l.base_version;
+    r2.populated = l.populated;
+    r2.pid = l.pid;
+    r2 != *l
+}
+
+/// What kind of poll `walk_listing` made: every populated folder, the active ones, or a
+/// StreamBIM `since` question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkKind {
+    Full,
+    Active,
+    Since,
+}
+
+impl WalkKind {
+    fn label(self) -> &'static str {
+        match self {
+            WalkKind::Full => "full",
+            WalkKind::Active => "active",
+            WalkKind::Since => "since",
+        }
+    }
+}
+
+/// How far before its cursor a `since` poll asks: a change that landed while the last listing
+/// was read, or on a server whose clock is a little behind, is read again rather than missed.
+/// Reading a change twice is harmless.
+const SINCE_MARGIN_NS: i64 = 60_000_000_000;
+
+/// A StreamBIM `since` cursor as the project row stores it.
+fn since_cursor_text(timestamp: &str) -> String {
+    format!("sb:{timestamp}")
+}
+
+/// The epoch-ns timestamp in a StreamBIM `since` cursor, or None for another kind of cursor.
+fn since_cursor(cursor: &str) -> Option<i64> {
+    cursor.strip_prefix("sb:")?.parse().ok().filter(|ns| *ns > 0)
+}
+
+/// The delta of a StreamBIM `since` answer, against the DB, and the folders where something
+/// changed. Only items in a `populated` folder are kept, as a folder listing would: a live row
+/// elsewhere is a delete when we have it (it moved out of view) and ignored when we do not.
+/// A deleted row is a delete when we have it. Unchanged rows are left out.
+fn since_delta(
+    s: &Store,
+    pid: Pid,
+    populated: &HashSet<String>,
+    changes: crate::api::streambim::Changes,
+) -> Result<(Delta, Vec<String>)> {
+    let mut out = Delta::default();
+    let mut touched = Vec::new();
+    for c in changes.folders.into_iter().chain(changes.documents) {
+        let mut row = c.item;
+        row.pid = pid;
+        let known = s.item(pid, &row.id)?;
+        let parent = row.parent.clone().unwrap_or_default();
+        if c.deleted || !populated.contains(&parent) {
+            if let Some(k) = known {
+                touched.extend(k.parent);
+                out.deletes.push(row.id);
+            }
+            continue;
+        }
+        if known.as_ref().is_some_and(|k| !listed_changed(k, &row)) {
+            continue;
+        }
+        touched.push(parent);
+        out.upserts.push(row);
+    }
+    touched.sort();
+    touched.dedup();
+    Ok((out, touched))
+}
+
 /// Diff a fresh listing of one folder against the DB rows. Only changed or new items and
 /// clean children missing remotely are reported.
 fn diff_listing(local: &[Item], remote: Vec<Item>, out: &mut Delta) {
@@ -6366,14 +6513,7 @@ fn diff_listing(local: &[Item], remote: Vec<Item>, out: &mut Delta) {
     for r in remote {
         let changed = match by_id.get(r.id.as_str()) {
             None => true,
-            Some(l) => {
-                let mut r2 = r.clone();
-                r2.local_state = l.local_state;
-                r2.base_version = l.base_version;
-                r2.populated = l.populated;
-                r2.pid = l.pid;
-                r2 != **l
-            }
+            Some(l) => listed_changed(l, &r),
         };
         if changed {
             out.upserts.push(r);
