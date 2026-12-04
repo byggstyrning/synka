@@ -1714,14 +1714,16 @@ impl Engine {
             .filter(|f| !is_local_id(&f.id) && f.local_state != LocalState::New)
             .collect();
         let (first, quiet) = self.active_folders(p, folders, started).await?;
-        let mut listed = self.list_folders(p, first).await?;
+        // StreamBIM's documents are listed once per walk, not once per folder.
+        let cache = Arc::new(remote::WalkCache::default());
+        let mut listed = self.list_folders(p, first, &cache).await?;
         let mut full = quiet.is_empty();
         if !full && self.lost_items(pid, &listed).await? {
             // Something left an active folder, maybe for a quiet one. Only when that folder is
             // listed too does the delta show a move: alone, the delete would remove the item
             // here, and the next full walk would add it back as a new item.
             debug!("{}: något försvann, listar alla mappar", p.name);
-            listed.extend(self.list_folders(p, quiet).await?);
+            listed.extend(self.list_folders(p, quiet, &cache).await?);
             full = true;
         }
         let asked = !listed.is_empty();
@@ -1785,12 +1787,14 @@ impl Engine {
     }
 
     /// List `folders`, 4 at a time, and diff each against the DB: (folder id, delta) for every
-    /// folder asked. The first failure ends the listing: the deltas would be thrown away anyway,
-    /// and asking on (above all after a 429) only adds load. Folders still in flight are dropped.
+    /// folder asked. What `cache` holds is read once for the whole walk. The first failure ends the
+    /// listing: the deltas would be thrown away anyway, and asking on (above all after a 429) only
+    /// adds load. Folders still in flight are dropped.
     async fn list_folders(
         self: &Arc<Self>,
         p: &Project,
         folders: Vec<Item>,
+        cache: &Arc<remote::WalkCache>,
     ) -> Result<Vec<(String, Delta)>> {
         let pid = p.pid;
         let ctx = self.ctx.clone();
@@ -1799,25 +1803,27 @@ impl Engine {
                 let ctx = ctx.clone();
                 let p = p.clone();
                 let me = self.clone();
+                let cache = cache.clone();
                 async move {
                     // Another poll of this provider got 429 meanwhile: stop before asking.
                     if ctx.throttle.remaining(p.provider).is_some() {
                         return Err(throttle::Paused(p.provider).into());
                     }
-                    let mut remote = match remote::folder_contents(&ctx, &p, &f.id).await {
-                        Ok(r) => r,
-                        // Deleted or no longer visible to us: the parent's listing reports
-                        // it missing, which removes it. A top folder goes when the top folders
-                        // are asked for again.
-                        Err(e) if matches!(e.status(), Some(403 | 404)) => {
-                            debug!("{}: mappen {} finns inte längre ({e})", p.name, f.name);
-                            if p.top(&f.id).is_some() {
-                                me.st().tops_at.remove(&p.pid);
+                    let mut remote =
+                        match remote::walk_folder_contents(&ctx, &p, &f.id, &cache).await {
+                            Ok(r) => r,
+                            // Deleted or no longer visible to us: the parent's listing reports
+                            // it missing, which removes it. A top folder goes when the top folders
+                            // are asked for again.
+                            Err(e) if matches!(e.status(), Some(403 | 404)) => {
+                                debug!("{}: mappen {} finns inte längre ({e})", p.name, f.name);
+                                if p.top(&f.id).is_some() {
+                                    me.st().tops_at.remove(&p.pid);
+                                }
+                                return Ok((f.id, Delta::default()));
                             }
-                            return Ok((f.id, Delta::default()));
-                        }
-                        Err(e) => return Err(e.into()),
-                    };
+                            Err(e) => return Err(e.into()),
+                        };
                     for r in remote.iter_mut() {
                         r.pid = pid;
                     }

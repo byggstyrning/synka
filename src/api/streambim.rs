@@ -17,7 +17,7 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_LENGTH, CONTENT_TY
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -261,6 +261,10 @@ pub async fn top_folders(_p: &Project) -> Result<Vec<(String, String)>, ApiError
 
 /// Folders, then the documents, directly inside `folder_id`. Deleted rows, rows that point at
 /// another folder, and shortcut names are dropped.
+///
+/// StreamBIM ignores `filter[folderId]` on documents (checked live 2026-12-04): every call pages
+/// through the whole project. A walk over many folders uses `project_documents` once and
+/// `folder_contents_from` per folder instead.
 pub async fn folder_contents(
     api: &Api,
     p: &Project,
@@ -268,29 +272,95 @@ pub async fn folder_contents(
 ) -> Result<Vec<Item>, ApiError> {
     let meta = parse_meta(p.meta.as_deref())?;
     let root = jsonapi_root(&meta);
-    let fid = dm::pct(folder_id);
-    let mut out = Vec::new();
+    let mut out = subfolders(api, p, &root, folder_id).await?;
+    let filter = format!("filter%5BfolderId%5D={}&", dm::pct(folder_id));
+    for row in live_documents(api, &root, &filter).await? {
+        if moved_away(&row, folder_id) {
+            continue;
+        }
+        out.extend(doc_listed(p.pid, &row, folder_id));
+    }
+    Ok(out)
+}
 
+/// The live documents of a project, grouped by the folder they are in. Documents without a
+/// parent count as the root's.
+pub type DocsByFolder = HashMap<String, Vec<Item>>;
+
+/// Every live document of the project in one paged listing (`page[limit]` 500), grouped by
+/// `relationships.parent`. For Nobel (about 2,100 documents) that is 5 requests, where listing
+/// each folder on its own costs 5 per folder.
+pub async fn project_documents(api: &Api, p: &Project) -> Result<DocsByFolder, ApiError> {
+    let meta = parse_meta(p.meta.as_deref())?;
+    let root = jsonapi_root(&meta);
+    let mut out = DocsByFolder::new();
+    for row in live_documents(api, &root, "").await? {
+        let parent = rel_id(&row, "parent").unwrap_or_else(|| ROOT_ID.to_string());
+        if let Some(item) = doc_listed(p.pid, &row, &parent) {
+            out.entry(parent).or_default().push(item);
+        }
+    }
+    Ok(out)
+}
+
+/// `folder_contents` with the documents taken from `docs` (`project_documents`): one request,
+/// for the subfolders.
+pub async fn folder_contents_from(
+    api: &Api,
+    p: &Project,
+    folder_id: &str,
+    docs: &DocsByFolder,
+) -> Result<Vec<Item>, ApiError> {
+    let meta = parse_meta(p.meta.as_deref())?;
+    let root = jsonapi_root(&meta);
+    let mut out = subfolders(api, p, &root, folder_id).await?;
+    out.extend(docs.get(folder_id).into_iter().flatten().cloned());
+    Ok(out)
+}
+
+/// The live folders directly inside `folder_id` (`filter[parent]`, which the server honours).
+async fn subfolders(
+    api: &Api,
+    p: &Project,
+    root: &str,
+    folder_id: &str,
+) -> Result<Vec<Item>, ApiError> {
+    let fid = dm::pct(folder_id);
     let doc = get_json(
         api,
         &format!("{root}/folders?filter%5Bparent%5D={fid}&filter%5BisDeleted%5D=false"),
     )
     .await?;
+    let mut out = Vec::new();
     for row in resource_list(&doc)? {
         if attr_flag(row, "is-deleted") || moved_away(row, folder_id) {
             continue;
         }
         out.extend(folder_item(p.pid, row, folder_id, None));
     }
+    Ok(out)
+}
 
-    // Pages run to `meta.total` when the reply has it, else to the first empty page. A row that
-    // comes again on a later page is read once.
+/// A listed document as an item in `parent`, or None for a shortcut name or a row without one.
+fn doc_listed(pid: Pid, row: &Value, parent: &str) -> Option<Item> {
+    let mut item = file_item(pid, row, Some(parent))?;
+    if dm::skip_name(&item.name) {
+        return None;
+    }
+    item.parent = Some(parent.to_string());
+    Some(item)
+}
+
+/// The rows of the document listing with `filter` (empty, or ending in '&'), without deleted
+/// rows. Pages run to `meta.total` when the reply has it, else to the first empty page. A row
+/// that comes again on a later page is read once.
+async fn live_documents(api: &Api, root: &str, filter: &str) -> Result<Vec<Value>, ApiError> {
+    let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut skip = 0usize;
     for _ in 0..MAX_DOC_PAGES {
         let url = format!(
-            "{root}/documents?filter%5BfolderId%5D={fid}&filter%5BisDeleted%5D=false\
-             &page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
+            "{root}/documents?{filter}filter%5BisDeleted%5D=false             &page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
         );
         let doc = get_json(api, &url).await?;
         let rows = resource_list(&doc)?;
@@ -298,13 +368,8 @@ pub async fn folder_contents(
             if res_id(row).is_some_and(|id| !seen.insert(id)) {
                 continue;
             }
-            if attr_flag(row, "is-deleted") || moved_away(row, folder_id) {
-                continue;
-            }
-            if let Some(item) = file_item(p.pid, row, Some(folder_id)) {
-                if !dm::skip_name(&item.name) {
-                    out.push(item);
-                }
+            if !attr_flag(row, "is-deleted") {
+                out.push(row.clone());
             }
         }
         skip += rows.len();
@@ -317,7 +382,7 @@ pub async fn folder_contents(
         }
     }
     Err(user_error(
-        "StreamBIM-mappen har fler dokument än synken läser; listningen avbröts.",
+        "StreamBIM-projektet har fler dokument än synken läser; listningen avbröts.",
     ))
 }
 
@@ -1638,6 +1703,75 @@ mod tests {
             docs[0].contains("filter%5BfolderId%5D=7") && docs[0].contains("page%5Blimit%5D=500")
         );
         assert!(docs[1].contains("page%5Bskip%5D=3"));
+    }
+
+    #[tokio::test]
+    async fn project_documents_groups_one_flat_listing_by_folder() {
+        let server = Server::new(|req, _| {
+            let t = req.target.as_str();
+            if t.starts_with("/project-1552/api/v1/v2/folders?") {
+                return reply(
+                    200,
+                    json!({"data": [
+                        {"id": "8", "type": "folders", "attributes": {"name": "Ritningar"},
+                         "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}},
+                    ]}),
+                );
+            }
+            let row = |id: &str, name: &str, parent: Option<&str>, deleted: bool| {
+                let mut r = json!({"id": id, "type": "documents",
+                    "attributes": {"filename": name, "revision": 1, "is-deleted": deleted}});
+                if let Some(parent) = parent {
+                    r["relationships"] =
+                        json!({"parent": {"data": {"id": parent, "type": "folders"}}});
+                }
+                r
+            };
+            reply(
+                200,
+                json!({"data": [
+                row("1", "a.pdf", Some("7"), false),
+                row("2", "b.pdf", Some("8"), false),
+                row("3", "c.pdf", Some("7"), false),
+                row("4", "borta.pdf", Some("7"), true),
+                row("5", "Genväg.url", Some("7"), false),
+                row("6", "rot.pdf", None, false),
+            ], "meta": {"total": 6}}),
+            )
+        })
+        .await;
+        let api = api_for(&server);
+        let p = project(&server.origin);
+        let docs = project_documents(&api, &p).await.unwrap();
+
+        let ids = |folder: &str| -> Vec<String> {
+            docs.get(folder)
+                .into_iter()
+                .flatten()
+                .map(|it| it.id.clone())
+                .collect()
+        };
+        assert_eq!(ids("7"), ["d1", "d3"]);
+        assert_eq!(ids("8"), ["d2"]);
+        assert_eq!(
+            ids(ROOT_ID),
+            ["d6"],
+            "a document without a parent is the root's"
+        );
+        assert_eq!(docs[ROOT_ID][0].parent.as_deref(), Some(ROOT_ID));
+
+        let listing = server.requests();
+        assert_eq!(listing.len(), 1);
+        assert!(
+            !listing[0].target.contains("folderId"),
+            "{}",
+            listing[0].target
+        );
+
+        let items = folder_contents_from(&api, &p, "7", &docs).await.unwrap();
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Ritningar", "a.pdf", "c.pdf"]);
+        assert_eq!(server.count(), 2, "only the subfolders were asked for");
     }
 
     #[tokio::test]

@@ -232,6 +232,34 @@ pub async fn folder_contents(
     }
 }
 
+/// What one walk over a project's folders reads once for all of them. StreamBIM ignores the
+/// folder filter on documents, so each folder listing would page through the whole project:
+/// the walk lists the documents once and groups them by folder.
+#[derive(Default)]
+pub struct WalkCache {
+    streambim_docs: tokio::sync::OnceCell<streambim::DocsByFolder>,
+}
+
+/// `folder_contents` as one folder of a walk, sharing `cache` with the walk's other folders.
+pub async fn walk_folder_contents(
+    ctx: &Ctx,
+    p: &Project,
+    folder_id: &str,
+    cache: &WalkCache,
+) -> Result<Vec<Item>, ApiError> {
+    match p.provider {
+        Provider::StreamBim => {
+            let account = streambim_account(ctx, p)?;
+            let docs = cache
+                .streambim_docs
+                .get_or_try_init(|| streambim::project_documents(&account.api, p))
+                .await?;
+            streambim::folder_contents_from(&account.api, p, folder_id, docs).await
+        }
+        Provider::Acc | Provider::Interaxo => folder_contents(ctx, p, folder_id).await,
+    }
+}
+
 /// A download handle for the version stored at `storage_urn` of item `item_id`.
 pub async fn download_url(
     ctx: &Ctx,

@@ -40,12 +40,21 @@ async fn streambim(docs: Docs) -> Server {
             } else {
                 Vec::new()
             }
-        } else if let Some(folder) = param(&r.target, "filter%5BfolderId%5D=") {
+        } else if r.target.contains("/documents?") {
+            // Like the real server, the listing ignores `filter[folderId]`: every document of
+            // the project comes back, each with its folder as `parent`.
             docs.lock()
                 .unwrap()
-                .get(&folder)
-                .cloned()
-                .unwrap_or_default()
+                .iter()
+                .flat_map(|(folder, rows)| {
+                    rows.iter().map(move |row| {
+                        let mut row = row.clone();
+                        row["relationships"] =
+                            json!({"parent": {"data": {"id": folder, "type": "folders"}}});
+                        row
+                    })
+                })
+                .collect()
         } else {
             return Fault::reply(404, "{}");
         };
@@ -304,4 +313,70 @@ async fn a_local_move_that_is_still_queued_lists_no_quiet_folder() {
     let (listed, delta, _) = sb.walk().await;
     assert_eq!(listed, ["6"], "the queued move keeps the drawing anyway");
     assert_eq!(delta.deletes, ["d41"], "keep_pending_local drops this one");
+}
+
+/// The document listings among the requests from `before` on.
+fn doc_listings(sb: &Sb, before: usize) -> usize {
+    sb.server.requests()[before..]
+        .iter()
+        .filter(|r| r.target.contains("/documents?"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_full_walk_lists_the_documents_once_not_once_per_folder() {
+    let sb = setup("hot-flat").await;
+    {
+        let mut docs = sb.docs.lock().unwrap();
+        docs.insert("3".into(), vec![doc("30", "a.pdf")]);
+        docs.insert("5".into(), vec![doc("50", "b.pdf"), doc("51", "c.pdf")]);
+    }
+
+    let before = sb.server.count();
+    let (listed, delta, _) = sb.walk().await;
+    assert_eq!(listed, all());
+    assert_eq!(
+        doc_listings(&sb, before),
+        1,
+        "one document listing for 9 folders"
+    );
+    assert_eq!(
+        sb.server.count() - before,
+        FOLDERS + 2,
+        "one subfolder request per folder, plus the documents"
+    );
+    let mut placed: Vec<(&str, Option<&str>)> = delta
+        .upserts
+        .iter()
+        .map(|it| (it.id.as_str(), it.parent.as_deref()))
+        .collect();
+    placed.sort();
+    assert_eq!(
+        placed,
+        [("d30", Some("3")), ("d50", Some("5")), ("d51", Some("5"))],
+        "each document lands in its own folder, once"
+    );
+}
+
+#[tokio::test]
+async fn a_walk_that_widens_to_the_quiet_folders_reuses_its_document_listing() {
+    let sb = setup("hot-flat-move").await;
+    let pid = sb.p.pid;
+    sb.docs
+        .lock()
+        .unwrap()
+        .insert("2".into(), vec![doc("41", "ritning.pdf")]);
+    sb.seed("2").await;
+    sb.walk().await;
+
+    {
+        let mut docs = sb.docs.lock().unwrap();
+        let moved = docs.remove("2").unwrap();
+        docs.insert("6".into(), moved);
+    }
+    sb.engine.touch_at(pid, Spot::Folder("2".into()));
+    let before = sb.server.count();
+    let (listed, _, _) = sb.walk().await;
+    assert_eq!(listed, all());
+    assert_eq!(doc_listings(&sb, before), 1);
 }
