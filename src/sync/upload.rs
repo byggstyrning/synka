@@ -1781,32 +1781,51 @@ fn could_be_layer(name: &str) -> bool {
 }
 
 /// Names of the StreamBIM layers a delete of `id` would remove: linked documents that are the
-/// item itself, or that sit in a folder of its subtree. Contents never listed here are found by
-/// the linked document's parent, so a folder deleted before it was opened is covered one level.
+/// item itself, or that sit in a folder of its subtree. A folder's subtree is the server's (one
+/// folder listing), not only what was opened here, so a model three folders down in a folder
+/// nobody opened is named too. A failed lookup fails the delete, which is tried again later:
+/// nothing is deleted unchecked.
 async fn linked_in_delete(ctx: &CtxRef, p: &Project, id: &str) -> anyhow::Result<Vec<String>> {
-    let ids: HashSet<String> = ctx.store.subtree_ids(p.pid, id)?.into_iter().collect();
-    let any_candidate = ids.iter().any(|i| {
-        ctx.store
-            .item(p.pid, i)
-            .ok()
-            .flatten()
-            .is_some_and(|it| it.kind.is_dir() || could_be_layer(&it.name))
-    });
+    let mut ids: HashSet<String> = ctx.store.subtree_ids(p.pid, id)?.into_iter().collect();
+    ids.insert(id.to_string());
+    let is_dir = ctx
+        .store
+        .item(p.pid, id)?
+        .is_some_and(|it| it.kind.is_dir());
+    let any_candidate = is_dir
+        || ids.iter().any(|i| {
+            ctx.store
+                .item(p.pid, i)
+                .ok()
+                .flatten()
+                .is_some_and(|it| it.kind.is_dir() || could_be_layer(&it.name))
+        });
     if !any_candidate {
         return Ok(Vec::new());
+    }
+    if is_dir {
+        ids.extend(remote::folders_below(ctx, p, id).await?);
     }
     let linked = remote::linked_documents(ctx, p).await?;
     Ok(linked
         .into_iter()
         .filter(|d| ids.contains(&d.id) || d.parent.as_deref().is_some_and(|pa| ids.contains(pa)))
-        .map(|d| {
-            if d.floor_plan {
-                format!("{} (planritning)", d.name)
-            } else {
-                format!("{} (modell)", d.name)
-            }
-        })
+        .map(|d| layer_line(&d))
         .collect())
+}
+
+/// One line of the delete question: the file and what it is to StreamBIM.
+/// The end of a held file's line when StreamBIM did not say whether it is a layer.
+const UNCHECKED: &str = "(kunde inte kontrolleras)";
+
+fn layer_line(d: &crate::api::streambim::LinkedDocument) -> String {
+    use crate::api::streambim::Layer;
+    let what = match d.layer {
+        Layer::Model => "modell",
+        Layer::FloorPlan => "planritning",
+        Layer::Unknown => return format!("{} {UNCHECKED}", d.name),
+    };
+    format!("{} ({what})", d.name)
 }
 
 /// Hold the project's deletes (this one included) until the user answers, and say why.
@@ -1838,8 +1857,14 @@ fn hold_for_linked(
             } else {
                 format!("{n} filer")
             };
+            // A file whose layer use could not be read is held like a layer, and said so.
+            let how = if linked.iter().any(|l| l.ends_with(UNCHECKED)) {
+                "som används som lager i StreamBIM eller inte kunde kontrolleras"
+            } else {
+                "som används som lager i StreamBIM"
+            };
             format!(
-                "{name} i {} innehåller {what} som används som lager i StreamBIM. Inget tas bort förrän du bekräftar.",
+                "{name} i {} innehåller {what} {how}. Inget tas bort förrän du bekräftar.",
                 p.name
             )
         }

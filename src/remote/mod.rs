@@ -17,6 +17,7 @@ use crate::model::{
 };
 use crate::streambim_auth::{canonical_host, sign_in_label, StreamBimAccount};
 use anyhow::anyhow;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What a provider can do. The engine checks it to skip work the provider would refuse.
@@ -582,6 +583,45 @@ pub async fn linked_documents(
     }
 }
 
+/// The folders below `folder_id` on the server, at any depth, as one folder listing shows them
+/// (StreamBIM). Other providers: none.
+pub async fn folders_below(
+    ctx: &Ctx,
+    p: &Project,
+    folder_id: &str,
+) -> Result<HashSet<String>, ApiError> {
+    match p.provider {
+        Provider::StreamBim => {
+            let account = streambim_account(ctx, p)?;
+            let parents = streambim::folder_parents(&account.api, p).await?;
+            Ok(subtree_of(&parents, folder_id))
+        }
+        Provider::Acc | Provider::Interaxo => Ok(HashSet::new()),
+    }
+}
+
+/// The ids below `top` in a folder tree given as id -> parent (`top` itself not included).
+fn subtree_of(parents: &HashMap<String, String>, top: &str) -> HashSet<String> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, parent) in parents {
+        children
+            .entry(parent.as_str())
+            .or_default()
+            .push(id.as_str());
+    }
+    let mut out = HashSet::new();
+    let mut todo = vec![top];
+    while let Some(cur) = todo.pop() {
+        for child in children.get(cur).into_iter().flatten() {
+            // A cycle in a broken tree must not loop forever.
+            if *child != top && out.insert(child.to_string()) {
+                todo.push(child);
+            }
+        }
+    }
+    out
+}
+
 /// Delete a folder.
 pub async fn delete_folder(ctx: &Ctx, p: &Project, folder_id: &str) -> Result<(), ApiError> {
     match p.provider {
@@ -650,6 +690,26 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn a_subtree_is_every_folder_below_at_any_depth() {
+        let parents: HashMap<String, String> =
+            [("1", "0"), ("2", "1"), ("3", "2"), ("1b", "3"), ("4", "0")]
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+        let mut got: Vec<String> = subtree_of(&parents, "1").into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["1b", "2", "3"]);
+        assert!(subtree_of(&parents, "4").is_empty());
+        let cyclic: HashMap<String, String> = [("a", "b"), ("b", "a")]
+            .into_iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let mut got: Vec<String> = subtree_of(&cyclic, "a").into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["b"], "a cycle ends");
+    }
 
     /// Removes its directory when dropped. Declared after the `Ctx` in `Fixture`, so the
     /// database is closed first.

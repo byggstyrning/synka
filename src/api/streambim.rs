@@ -495,26 +495,42 @@ async fn live_documents(
     ))
 }
 
-/// A document StreamBIM shows outside the folder tree: a published IFC model document (a model
-/// layer of a building) or a PDF aligned to a floor (a floor plan layer).
+/// What a linked document is to StreamBIM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    /// A published IFC: a model layer of a building.
+    Model,
+    /// A document aligned to a floor: a floor plan layer.
+    FloorPlan,
+    /// A PDF or IFC whose listing row lacks the relationship that would tell. It is treated as
+    /// a layer: a delete waits rather than guess.
+    Unknown,
+}
+
+/// A document StreamBIM shows outside the folder tree: a model or floor plan layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedDocument {
     pub id: String,
     pub parent: Option<String>,
     pub name: String,
-    pub floor_plan: bool,
+    pub layer: Layer,
 }
 
-/// Every linked document of the project. Model layers come from `filter[publishedIfc]=true`.
-/// Floor plans are the PDFs whose `document-alignments` are not empty (api/documents.md), picked
-/// out here from the plain listing: the server refuses `filter[fileExtensions]=pdf` with HTTP 500
-/// ("parse search query: invalid character 'p'", seen 2026-12-04), whatever the spec says.
+/// Every linked document of the project, from two signals each, so one that changes or goes
+/// missing on the server does not let a layer through (checked live 2026-12-04, project 19513):
+///
+/// - Models: `filter[publishedIfc]=true`, and every row of the plain listing whose `ifc-files`
+///   is not empty (exactly the published ones).
+/// - Floor plans: every row whose `document-alignments` is not empty (the floor plan PDFs, and
+///   only they). Read from the plain listing: the server refuses `filter[fileExtensions]=pdf`
+///   with HTTP 500 ("parse search query: invalid character 'p'"), whatever the spec says.
+/// - A PDF or IFC row without those relationships at all is `Layer::Unknown`.
 pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocument>, ApiError> {
     let meta = parse_meta(p.meta.as_deref())?;
     let root = jsonapi_root(&meta);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let mut add = |row: &Value, floor_plan: bool| {
+    let mut add = |row: &Value, layer: Layer| {
         let Some(server_id) = res_id(row) else {
             return;
         };
@@ -525,7 +541,7 @@ pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocume
             id: doc_item_id(&server_id),
             parent: rel_id(row, "parent"),
             name: attr_text(row, "filename").unwrap_or_default(),
-            floor_plan,
+            layer,
         });
     };
 
@@ -537,7 +553,7 @@ pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocume
         let doc = get_json(api, &url).await?;
         let rows = resource_list(&doc)?;
         for row in rows.iter().filter(|row| !attr_flag(row, "is-deleted")) {
-            add(row, false);
+            add(row, Layer::Model);
         }
         skip += rows.len();
         let more = match doc.pointer("/meta/total").and_then(Value::as_u64) {
@@ -550,26 +566,57 @@ pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocume
     }
 
     for row in live_documents(api, &root, "").await?.0 {
-        if is_pdf(&row) && aligned(&row) {
-            add(&row, true);
+        let alignments = related_count(&row, "document-alignments");
+        let ifc_files = related_count(&row, "ifc-files");
+        if alignments.is_some_and(|n| n > 0) {
+            add(&row, Layer::FloorPlan);
+        } else if ifc_files.is_some_and(|n| n > 0) {
+            add(&row, Layer::Model);
+        } else if (has_extension(&row, PLAN_EXTENSIONS) && alignments.is_none())
+            || (has_extension(&row, MODEL_EXTENSIONS) && ifc_files.is_none())
+        {
+            add(&row, Layer::Unknown);
         }
     }
     Ok(out)
 }
 
-fn is_pdf(row: &Value) -> bool {
+/// What StreamBIM can place on a floor, and what it can publish as a model.
+const PLAN_EXTENSIONS: &[&str] = &["pdf"];
+const MODEL_EXTENSIONS: &[&str] = &["ifc", "ifczip", "ifcxml"];
+
+fn has_extension(row: &Value, extensions: &[&str]) -> bool {
     attr_text(row, "filename").is_some_and(|name| {
         Path::new(&name)
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
     })
 }
 
-fn aligned(row: &Value) -> bool {
-    row.pointer("/relationships/document-alignments/data")
+/// How many resources the row's relationship `key` holds, or None when the row does not say.
+fn related_count(row: &Value, key: &str) -> Option<usize> {
+    row.pointer(&format!("/relationships/{key}/data"))
         .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty())
+        .map(Vec::len)
+}
+
+/// Every live folder of the project and its parent, from one listing (the folders listing
+/// ignores paging and returns the whole tree). The root has no parent and is left out.
+pub async fn folder_parents(api: &Api, p: &Project) -> Result<HashMap<String, String>, ApiError> {
+    let meta = parse_meta(p.meta.as_deref())?;
+    let root = jsonapi_root(&meta);
+    let doc = get_json(api, &format!("{root}/folders?filter%5BisDeleted%5D=false")).await?;
+    let mut out = HashMap::new();
+    for row in resource_list(&doc)? {
+        if attr_flag(row, "is-deleted") {
+            continue;
+        }
+        if let (Some(id), Some(parent)) = (res_id(row), rel_id(row, "parent")) {
+            out.insert(id, parent);
+        }
+    }
+    Ok(out)
 }
 
 /// A download link for the current revision. The link is relative to the project's v1 root,
@@ -2363,17 +2410,34 @@ mod tests {
 
     #[tokio::test]
     async fn linked_documents_are_published_models_and_aligned_pdfs() {
-        let doc = |id: &str, name: &str, alignments: Value| {
+        // A listing row as StreamBIM gives it (checked live 2026-12-04): every document carries
+        // `document-alignments` and `ifc-files`, empty unless it is a layer.
+        let doc = |id: &str, name: &str, alignments: usize, ifc_files: usize| {
+            let many = |kind: &str, n: usize| -> Value {
+                (0..n)
+                    .map(|i| json!({"id": i.to_string(), "type": kind}))
+                    .collect()
+            };
+            json!({"id": id, "type": "documents",
+            "attributes": {"filename": name, "is-deleted": false},
+            "relationships": {
+                "parent": {"data": {"id": "7", "type": "folders"}},
+                "document-alignments": {"data": many("document-alignments", alignments)},
+                "ifc-files": {"data": many("ifc-files", ifc_files)},
+            }})
+        };
+        // A row without the relationships that say whether it is a layer.
+        let bare = |id: &str, name: &str| {
             json!({"id": id, "type": "documents",
                 "attributes": {"filename": name, "is-deleted": false},
-                "relationships": {
-                    "parent": {"data": {"id": "7", "type": "folders"}},
-                    "document-alignments": {"data": alignments},
-                }})
+                "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}})
         };
         let server = Server::new(move |req, _| {
             if req.target.contains("publishedIfc") {
-                reply(200, json!({"data": [doc("20", "ARK.ifc", json!([]))], "meta": {"total": 1}}))
+                reply(
+                    200,
+                    json!({"data": [doc("20", "ARK.ifc", 0, 1)], "meta": {"total": 1}}),
+                )
             } else if req.target.contains("fileExtensions") {
                 // What StreamBIM answers to `filter[fileExtensions]=pdf`.
                 Fault::reply(500, "parse search query: invalid character 'p'")
@@ -2381,12 +2445,18 @@ mod tests {
                 reply(
                     200,
                     json!({"data": [
-                        doc("30", "Plan 1.pdf", json!([{"id": "1", "type": "document-alignments"}])),
-                        doc("31", "Beskrivning.pdf", json!([])),
-                        doc("32", "Plan 2.PDF", json!([{"id": "2", "type": "document-alignments"}])),
-                        doc("33", "Plan.dwg", json!([{"id": "3", "type": "document-alignments"}])),
-                        doc("20", "ARK.ifc", json!([])),
-                    ], "meta": {"total": 5}}),
+                        doc("30", "Plan 1.pdf", 1, 0),
+                        doc("31", "Beskrivning.pdf", 0, 0),
+                        doc("32", "Plan 2.PDF", 1, 0),
+                        doc("33", "Plan.dwg", 1, 0),
+                        doc("20", "ARK.ifc", 0, 1),
+                        // Published, but missing from the publishedIfc answer.
+                        doc("21", "VVS.ifc", 0, 1),
+                        doc("22", "Opublicerad.ifc", 0, 0),
+                        bare("40", "Okänd.pdf"),
+                        bare("41", "Okänd.ifczip"),
+                        bare("42", "Anteckning.txt"),
+                    ], "meta": {"total": 10}}),
                 )
             } else {
                 Fault::reply(404, "unexpected")
@@ -2396,19 +2466,48 @@ mod tests {
         let linked = linked_documents(&api_for(&server), &project(&server.origin))
             .await
             .unwrap();
-        let got: Vec<(&str, &str, bool)> = linked
-            .iter()
-            .map(|d| (d.id.as_str(), d.name.as_str(), d.floor_plan))
-            .collect();
+        let got: Vec<(&str, Layer)> = linked.iter().map(|d| (d.name.as_str(), d.layer)).collect();
         assert_eq!(
             got,
             vec![
-                ("d20", "ARK.ifc", false),
-                ("d30", "Plan 1.pdf", true),
-                ("d32", "Plan 2.PDF", true)
+                ("ARK.ifc", Layer::Model),
+                ("Plan 1.pdf", Layer::FloorPlan),
+                ("Plan 2.PDF", Layer::FloorPlan),
+                ("Plan.dwg", Layer::FloorPlan),
+                ("VVS.ifc", Layer::Model),
+                ("Okänd.pdf", Layer::Unknown),
+                ("Okänd.ifczip", Layer::Unknown),
             ]
         );
+        assert_eq!(linked[0].id, "d20");
         assert_eq!(linked[0].parent.as_deref(), Some("7"));
+    }
+
+    #[tokio::test]
+    async fn folder_parents_maps_the_whole_tree_from_one_listing() {
+        let server = Server::new(|req, _| {
+            assert_eq!(
+                req.target,
+                "/project-1552/api/v1/v2/folders?filter%5BisDeleted%5D=false"
+            );
+            reply(
+                200,
+                json!({"data": [
+                    {"id": "0", "type": "folders", "attributes": {"name": "root"}},
+                    {"id": "7", "type": "folders", "attributes": {"name": "A"},
+                     "relationships": {"parent": {"data": {"id": "0", "type": "folders"}}}},
+                    {"id": "8", "type": "folders", "attributes": {"name": "B"},
+                     "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}},
+                ]}),
+            )
+        })
+        .await;
+        let parents = folder_parents(&api_for(&server), &project(&server.origin))
+            .await
+            .unwrap();
+        assert_eq!(parents.len(), 2, "the root has no parent");
+        assert_eq!(parents["8"], "7");
+        assert_eq!(server.count(), 1);
     }
 
     /// The document listing of `folder 7` with `docs` as its rows; no folders.
