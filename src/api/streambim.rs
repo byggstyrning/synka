@@ -396,55 +396,67 @@ pub struct LinkedDocument {
     pub floor_plan: bool,
 }
 
-/// Every linked document of the project. Model layers come from `filter[publishedIfc]=true`,
-/// floor plans from PDFs whose `document-alignments` are not empty (api/documents.md).
+/// Every linked document of the project. Model layers come from `filter[publishedIfc]=true`.
+/// Floor plans are the PDFs whose `document-alignments` are not empty (api/documents.md), picked
+/// out here from the plain listing: the server refuses `filter[fileExtensions]=pdf` with HTTP 500
+/// ("parse search query: invalid character 'p'", seen 2026-12-04), whatever the spec says.
 pub async fn linked_documents(api: &Api, p: &Project) -> Result<Vec<LinkedDocument>, ApiError> {
     let meta = parse_meta(p.meta.as_deref())?;
     let root = jsonapi_root(&meta);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for (filter, floor_plan) in [
-        ("filter%5BpublishedIfc%5D=true", false),
-        ("filter%5BfileExtensions%5D=pdf", true),
-    ] {
-        let mut skip = 0usize;
-        for _ in 0..MAX_DOC_PAGES {
-            let url = format!(
-                "{root}/documents?{filter}&page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
-            );
-            let doc = get_json(api, &url).await?;
-            let rows = resource_list(&doc)?;
-            for row in rows {
-                if attr_flag(row, "is-deleted") || (floor_plan && !aligned(row)) {
-                    continue;
-                }
-                let Some(server_id) = res_id(row) else {
-                    continue;
-                };
-                if !seen.insert(server_id.clone()) {
-                    continue;
-                }
-                out.push(LinkedDocument {
-                    id: doc_item_id(&server_id),
-                    parent: rel_id(row, "parent"),
-                    name: attr_text(row, "filename").unwrap_or_default(),
-                    floor_plan,
-                });
-            }
-            skip += rows.len();
-            let more = match doc.pointer("/meta/total").and_then(Value::as_u64) {
-                Some(total) => !rows.is_empty() && (skip as u64) < total,
-                None => !rows.is_empty(),
-            };
-            if !more {
-                break;
-            }
+    let mut add = |row: &Value, floor_plan: bool| {
+        let Some(server_id) = res_id(row) else {
+            return;
+        };
+        if !seen.insert(server_id.clone()) {
+            return;
+        }
+        out.push(LinkedDocument {
+            id: doc_item_id(&server_id),
+            parent: rel_id(row, "parent"),
+            name: attr_text(row, "filename").unwrap_or_default(),
+            floor_plan,
+        });
+    };
+
+    let mut skip = 0usize;
+    for _ in 0..MAX_DOC_PAGES {
+        let url = format!(
+            "{root}/documents?filter%5BpublishedIfc%5D=true&page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
+        );
+        let doc = get_json(api, &url).await?;
+        let rows = resource_list(&doc)?;
+        for row in rows.iter().filter(|row| !attr_flag(row, "is-deleted")) {
+            add(row, false);
+        }
+        skip += rows.len();
+        let more = match doc.pointer("/meta/total").and_then(Value::as_u64) {
+            Some(total) => !rows.is_empty() && (skip as u64) < total,
+            None => !rows.is_empty(),
+        };
+        if !more {
+            break;
+        }
+    }
+
+    for row in live_documents(api, &root, "").await? {
+        if is_pdf(&row) && aligned(&row) {
+            add(&row, true);
         }
     }
     Ok(out)
 }
 
-/// A PDF placed on a floor: its `document-alignments` relationship lists at least one alignment.
+fn is_pdf(row: &Value) -> bool {
+    attr_text(row, "filename").is_some_and(|name| {
+        Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    })
+}
+
 fn aligned(row: &Value) -> bool {
     row.pointer("/relationships/document-alignments/data")
         .and_then(Value::as_array)
@@ -2166,12 +2178,18 @@ mod tests {
             if req.target.contains("publishedIfc") {
                 reply(200, json!({"data": [doc("20", "ARK.ifc", json!([]))], "meta": {"total": 1}}))
             } else if req.target.contains("fileExtensions") {
+                // What StreamBIM answers to `filter[fileExtensions]=pdf`.
+                Fault::reply(500, "parse search query: invalid character 'p'")
+            } else if req.target.contains("/documents?") {
                 reply(
                     200,
                     json!({"data": [
                         doc("30", "Plan 1.pdf", json!([{"id": "1", "type": "document-alignments"}])),
                         doc("31", "Beskrivning.pdf", json!([])),
-                    ], "meta": {"total": 2}}),
+                        doc("32", "Plan 2.PDF", json!([{"id": "2", "type": "document-alignments"}])),
+                        doc("33", "Plan.dwg", json!([{"id": "3", "type": "document-alignments"}])),
+                        doc("20", "ARK.ifc", json!([])),
+                    ], "meta": {"total": 5}}),
                 )
             } else {
                 Fault::reply(404, "unexpected")
@@ -2187,7 +2205,11 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            vec![("d20", "ARK.ifc", false), ("d30", "Plan 1.pdf", true)]
+            vec![
+                ("d20", "ARK.ifc", false),
+                ("d30", "Plan 1.pdf", true),
+                ("d32", "Plan 2.PDF", true)
+            ]
         );
         assert_eq!(linked[0].parent.as_deref(), Some("7"));
     }
