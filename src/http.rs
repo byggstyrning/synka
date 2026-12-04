@@ -20,7 +20,7 @@ use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 pub const BASE: &str = "https://developer.api.autodesk.com";
 
@@ -248,6 +248,9 @@ impl Api {
             url.to_string()
         };
         let log_path = full.split('?').next().unwrap_or(&full).to_string();
+        // What a failure is logged with: the path and the listing parameters, never a value
+        // that could be a signature or a token.
+        let endpoint = log_endpoint(&full);
         let json_api = matches!(body, Some(Body::JsonApi(_)));
 
         let mut retries = 0u32;
@@ -280,7 +283,15 @@ impl Api {
                 Err(e) => {
                     // The URL can carry a signed link: the log and the error keep none.
                     let e = e.without_url();
-                    debug!(method = %method, path = %log_path, error = %e, "transport error");
+                    warn!(
+                        method = %method,
+                        endpoint = %endpoint,
+                        attempt = retries + 1,
+                        ms = started.elapsed().as_millis() as u64,
+                        timeout = e.is_timeout(),
+                        error = %e,
+                        "api: transportfel"
+                    );
                     // A lost response does not mean a write failed: ACC may have
                     // committed it already. Replaying POST/PATCH can create another
                     // version. The outbox must reconcile its persisted intent first.
@@ -304,6 +315,26 @@ impl Api {
 
             if status.is_success() {
                 return Ok(resp);
+            }
+            // A server in trouble (5xx, 429, 408) is a warning; a 401, 404 or 409 is often an
+            // expected answer.
+            if retryable(status) {
+                warn!(
+                    method = %method,
+                    endpoint = %endpoint,
+                    attempt = retries + 1,
+                    status = status.as_u16(),
+                    ms = started.elapsed().as_millis() as u64,
+                    "api: fel från servern"
+                );
+            } else {
+                info!(
+                    method = %method,
+                    endpoint = %endpoint,
+                    status = status.as_u16(),
+                    ms = started.elapsed().as_millis() as u64,
+                    "api: svar utan framgång"
+                );
             }
             if status == StatusCode::UNAUTHORIZED && !reauthed {
                 reauthed = true;
@@ -400,6 +431,31 @@ pub(crate) async fn error_body(mut resp: reqwest::Response) -> String {
     truncate(&text, MAX_ERROR_BODY).to_string()
 }
 
+/// `url` as a failure is logged: the path, and of the query only the `filter[...]` and
+/// `page[...]` parameters (StreamBIM's listings). Any other value is dropped, because a link may
+/// carry a signature or a token in its query; its name is kept with `=…`.
+fn log_endpoint(url: &str) -> String {
+    let Some((path, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let params: Vec<String> = query
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (key, _) = kv.split_once('=').unwrap_or((kv, ""));
+            let listing = ["filter%5B", "filter[", "page%5B", "page["]
+                .iter()
+                .any(|prefix| key.starts_with(prefix));
+            if listing {
+                kv.to_string()
+            } else {
+                format!("{key}=…")
+            }
+        })
+        .collect();
+    format!("{path}?{}", params.join("&"))
+}
+
 fn retryable(status: StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
@@ -441,6 +497,25 @@ fn truncate(s: &str, max: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_logged_endpoint_keeps_listing_parameters_and_drops_other_values() {
+        assert_eq!(
+            super::log_endpoint(
+                "https://app.streambim.com/project-1/api/v1/v2/documents?filter%5BisDeleted%5D=false&page%5Bskip%5D=1000&page%5Blimit%5D=500"
+            ),
+            "https://app.streambim.com/project-1/api/v1/v2/documents?filter%5BisDeleted%5D=false&page%5Bskip%5D=1000&page%5Blimit%5D=500"
+        );
+        let signed = super::log_endpoint(
+            "https://bucket.s3.amazonaws.com/x.pdf?X-Amz-Signature=abc123&token=secret&microtoken=mt"
+        );
+        assert_eq!(
+            signed,
+            "https://bucket.s3.amazonaws.com/x.pdf?X-Amz-Signature=…&token=…&microtoken=…"
+        );
+        assert!(!signed.contains("abc123") && !signed.contains("secret"));
+        assert_eq!(super::log_endpoint("/data/v1/x"), "/data/v1/x");
+    }
+
     use super::*;
     use crate::test_support::{Fault, Server};
     use reqwest::Method;
