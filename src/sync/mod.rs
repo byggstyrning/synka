@@ -70,13 +70,15 @@ mod change_source_tests;
 #[cfg(test)]
 mod hot_tests;
 #[cfg(test)]
-mod since_tests;
-#[cfg(test)]
 mod local_inspection_tests;
 #[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
 mod resilience_tests;
+#[cfg(test)]
+mod rollup_tests;
+#[cfg(test)]
+mod since_tests;
 #[cfg(test)]
 mod throttle_tests;
 
@@ -1747,7 +1749,17 @@ impl Engine {
         if let Some(delta) = self.since_poll(p, &folders, started).await? {
             return Ok((delta, true, 0, WalkKind::Since));
         }
+        if let Some((delta, listed)) = self.rollup_poll(p, &folders, started).await? {
+            return Ok((delta, true, listed, WalkKind::Rollup));
+        }
         let (first, quiet) = self.active_folders(p, folders, started).await?;
+        // An ACC walk of every folder reads the top folders' rollups first: what changes from
+        // here on, the rollup polls after the walk find.
+        let mark = if quiet.is_empty() && !first.is_empty() {
+            self.acc_mark(p).await?
+        } else {
+            None
+        };
         // StreamBIM's documents are listed once per walk, not once per folder.
         let cache = Arc::new(remote::WalkCache::default());
         let mut listed = self.list_folders(p, first, &cache).await?;
@@ -1770,6 +1782,9 @@ impl Engine {
             // The documents listing of this walk is where the next `since` poll starts.
             if p.provider == Provider::StreamBim {
                 out.new_cursor = cache.streambim_timestamp().map(|t| since_cursor_text(&t));
+            }
+            if let Some(tops) = &mark {
+                out.new_cursor = Some(rollup_cursor_text(tops));
             }
         }
         for (folder, d) in listed {
@@ -1839,6 +1854,152 @@ impl Engine {
             st.hot.touch(pid, Spot::Folder(folder), now);
         }
         Ok(Some(delta))
+    }
+
+    /// Between full walks, an ACC project with a rollup cursor (from its last full walk or
+    /// rollup poll) lists only the populated folders where something changed since then. ACC
+    /// gives each folder the time of the newest change anywhere below it
+    /// (`lastModifiedTimeRollup`), and an upload, new version, rename, move or delete bumps every
+    /// folder above it, both parents of a move too (measured 2026-12-04, aps-endpoints.md). So
+    /// one `topFolders` request tells whether anything changed at all, and each listing tells
+    /// which of the listed folder's subfolders to list next. A quiet project costs one request.
+    ///
+    /// None when this poll must list as before: not ACC, no cursor yet, a full walk is due (every
+    /// SINCE_FULL_EVERY, after "Sync now", first poll after start), or a top folder is gone.
+    async fn rollup_poll(
+        self: &Arc<Self>,
+        p: &Project,
+        folders: &[Item],
+        now: Instant,
+    ) -> Result<Option<(Delta, usize)>> {
+        if p.provider != Provider::Acc
+            || p.change_source != ChangeSourceKind::PublicWalk
+            || folders.is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(seen) = p.cursor.as_deref().and_then(rollup_cursor) else {
+            return Ok(None);
+        };
+        if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
+            return Ok(None);
+        }
+        let Some(tops) = self.acc_top_rollups(p).await? else {
+            debug!("{}: en toppmapp saknas, listar alla mappar", p.name);
+            let mut st = self.st();
+            st.hot.want_full(p.pid);
+            st.tops_at.remove(&p.pid);
+            return Ok(None);
+        };
+        // A top folder changed when its rollup is not the one the cursor holds: newer, or (should
+        // ACC write an older stamp late) different. Unchanged everywhere: nothing to list.
+        let moved: Vec<&String> = tops
+            .iter()
+            .filter(|(id, at)| **at == 0 || seen.get(*id) != Some(*at))
+            .map(|(id, _)| id)
+            .collect();
+        if moved.is_empty() {
+            return Ok(Some((Delta::default(), 0)));
+        }
+        // Below a changed top folder, a subfolder changed when its rollup is newer than what the
+        // cursor saw, less the margin.
+        let since = moved
+            .iter()
+            .map(|id| seen.get(*id).copied().unwrap_or(0))
+            .min()
+            .unwrap_or(0)
+            .saturating_sub(ROLLUP_MARGIN_MS);
+        let changed = |at: i64| at == 0 || at >= since;
+        let populated: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+        // The changed top folders, and any populated folder below a folder that is not: no
+        // listing of this poll shows its rollup, so it is listed whenever something changed.
+        let mut next: Vec<Item> = folders
+            .iter()
+            .filter(|f| {
+                if tops.contains_key(&f.id) {
+                    moved.contains(&&f.id)
+                } else {
+                    !f.parent
+                        .as_deref()
+                        .is_some_and(|parent| populated.contains(parent))
+                }
+            })
+            .cloned()
+            .collect();
+        let cache = Arc::new(remote::WalkCache::default());
+        let mut out = Delta::default();
+        let mut done: HashSet<String> = HashSet::new();
+        while !next.is_empty() {
+            let listed = self
+                .list_folders(p, std::mem::take(&mut next), &cache)
+                .await?;
+            let parents: HashSet<String> = listed.iter().map(|(id, _)| id.clone()).collect();
+            done.extend(parents.iter().cloned());
+            // A subfolder the listing no longer shows is gone or moved: the delta says so.
+            next = folders
+                .iter()
+                .filter(|f| {
+                    !done.contains(&f.id)
+                        && f.parent
+                            .as_deref()
+                            .is_some_and(|parent| parents.contains(parent))
+                        && cache.acc_rollup(&f.id).is_some_and(changed)
+                })
+                .cloned()
+                .collect();
+            let now = Instant::now();
+            let mut st = self.st();
+            for (folder, d) in listed {
+                if !d.is_empty() {
+                    st.hot.touch(p.pid, Spot::Folder(folder), now);
+                }
+                out.upserts.extend(d.upserts);
+                out.deletes.extend(d.deletes);
+            }
+        }
+        out.new_cursor = Some(rollup_cursor_text(&tops));
+        Ok(Some((out, done.len())))
+    }
+
+    /// The rollups a full ACC walk starts from: the top folders' rollups, read before the walk
+    /// lists anything. None for other providers, and when they could not be read (the walk then
+    /// leaves the old cursor, which is only more careful).
+    async fn acc_mark(&self, p: &Project) -> Result<Option<HashMap<String, i64>>> {
+        if p.provider != Provider::Acc || p.change_source != ChangeSourceKind::PublicWalk {
+            return Ok(None);
+        }
+        match self.acc_top_rollups(p).await {
+            Ok(tops) => Ok(tops),
+            Err(e) if throttle::is_429(&e) || throttle::is_paused(&e) => Err(e),
+            Err(e) => {
+                debug!(
+                    "{}: kunde inte läsa toppmapparnas ändringstid ({e:#})",
+                    p.name
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    /// The rollup (ms) of each of `p`'s top folders, from one request that waits for a slot of
+    /// the install's budget. None when one of them is not in the answer.
+    async fn acc_top_rollups(&self, p: &Project) -> Result<Option<HashMap<String, i64>>> {
+        if self.ctx.throttle.remaining(p.provider).is_some() {
+            return Err(throttle::Paused(p.provider).into());
+        }
+        self.ctx.budget.take(p.provider).await;
+        if self.ctx.throttle.remaining(p.provider).is_some() {
+            return Err(throttle::Paused(p.provider).into());
+        }
+        let found = remote::acc_top_rollups(&self.ctx, p).await?;
+        let mut tops = HashMap::new();
+        for t in &p.tops {
+            let Some(at) = found.get(&t.id) else {
+                return Ok(None);
+            };
+            tops.insert(t.id.clone(), *at);
+        }
+        Ok(Some(tops))
     }
 
     /// True when `listed` reports an item gone that the delta would delete. A move or rename of
@@ -6436,13 +6597,14 @@ fn listed_changed(l: &Item, r: &Item) -> bool {
     r2 != *l
 }
 
-/// What kind of poll `walk_listing` made: every populated folder, the active ones, or a
-/// StreamBIM `since` question.
+/// What kind of poll `walk_listing` made: every populated folder, the active ones, a
+/// StreamBIM `since` question, or the ACC folders whose rollup changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WalkKind {
     Full,
     Active,
     Since,
+    Rollup,
 }
 
 impl WalkKind {
@@ -6451,6 +6613,7 @@ impl WalkKind {
             WalkKind::Full => "full",
             WalkKind::Active => "active",
             WalkKind::Since => "since",
+            WalkKind::Rollup => "rollup",
         }
     }
 }
@@ -6459,6 +6622,34 @@ impl WalkKind {
 /// was read, or on a server whose clock is a little behind, is read again rather than missed.
 /// Reading a change twice is harmless.
 const SINCE_MARGIN_NS: i64 = 60_000_000_000;
+
+/// Inside a poll that a changed top folder started, how far before the top folder's old rollup a
+/// subfolder's rollup still counts as changed. ACC stamps the folders of one change up to a few
+/// seconds apart (4 s measured), and a change that lands while the top folders are read can
+/// carry a stamp from before the read. Listing a folder once more is harmless.
+const ROLLUP_MARGIN_MS: i64 = 60_000;
+
+/// An ACC rollup cursor as the project row stores it: each top folder's rollup (epoch ms), as
+/// "acc:<id>=<ms>,<id>=<ms>" in id order.
+fn rollup_cursor_text(tops: &HashMap<String, i64>) -> String {
+    let mut parts: Vec<String> = tops.iter().map(|(id, at)| format!("{id}={at}")).collect();
+    parts.sort();
+    format!("acc:{}", parts.join(","))
+}
+
+/// The top folder rollups in an ACC rollup cursor, or None for another kind of cursor.
+fn rollup_cursor(cursor: &str) -> Option<HashMap<String, i64>> {
+    let rest = cursor.strip_prefix("acc:")?;
+    let mut tops = HashMap::new();
+    for part in rest.split(',') {
+        let (id, at) = part.split_once('=')?;
+        if id.is_empty() {
+            return None;
+        }
+        tops.insert(id.to_string(), at.parse().ok()?);
+    }
+    Some(tops)
+}
 
 /// A StreamBIM `since` cursor as the project row stores it.
 fn since_cursor_text(timestamp: &str) -> String {

@@ -62,6 +62,10 @@ struct Attrs {
     display_name: Option<String>,
     create_time: Option<String>,
     last_modified_time: Option<String>,
+    /// Folders: the newest change anywhere below the folder (measured 2026-12-04: an upload,
+    /// new version, rename, move or delete bumps every folder above it, the old parent of a
+    /// move too).
+    last_modified_time_rollup: Option<String>,
     last_modified_user_name: Option<String>,
     reserved: Option<bool>,
     reserved_user_name: Option<String>,
@@ -265,8 +269,20 @@ fn folder_item(pid: Pid, r: &Resource, parent_fallback: Option<&str>) -> Option<
     })
 }
 
-/// Map one folder-contents page (folders and items), applying the hidden/shortcut filters.
-fn map_contents(pid: Pid, folder_id: &str, page: &Page, out: &mut Vec<Item>) {
+/// A folder's `lastModifiedTimeRollup` in ms; 0 when it is missing or unreadable.
+fn rollup_ms(r: &Resource) -> i64 {
+    ms(r.attributes.last_modified_time_rollup.as_deref())
+}
+
+/// Map one folder-contents page (folders and items), applying the hidden/shortcut filters. The
+/// rollup of every listed folder goes to `rollups` (id suffix, ms).
+fn map_contents(
+    pid: Pid,
+    folder_id: &str,
+    page: &Page,
+    out: &mut Vec<Item>,
+    rollups: &mut Vec<(String, i64)>,
+) {
     for r in &page.data {
         if r.attributes.hidden == Some(true) {
             continue;
@@ -274,6 +290,7 @@ fn map_contents(pid: Pid, folder_id: &str, page: &Page, out: &mut Vec<Item>) {
         match r.kind.as_str() {
             "folders" => {
                 if let Some(it) = folder_item(pid, r, Some(folder_id)) {
+                    rollups.push((it.id.clone(), rollup_ms(r)));
                     out.push(it);
                 }
             }
@@ -410,6 +427,26 @@ pub async fn top_folders(
     Ok(top_folder_list(m))
 }
 
+/// The rollup of every top folder (full URN, ms; 0 when missing), from one `topFolders` request:
+/// the newest change anywhere in the part of the project the user sees.
+pub async fn top_folder_rollups(
+    api: &Api,
+    hub_id: &str,
+    project_id: &str,
+) -> Result<Vec<(String, i64)>, ApiError> {
+    let url = format!(
+        "/project/v1/hubs/{}/projects/{}/topFolders?projectFilesOnly=true&excludeDeleted=true",
+        pct(hub_id),
+        pct(project_id)
+    );
+    let m: Many = api.json(Method::GET, &url, None).await?;
+    Ok(m.data
+        .iter()
+        .filter(|r| r.attributes.hidden != Some(true) && r.id.contains(FOLDER_URN_PREFIX))
+        .map(|r| (r.id.clone(), rollup_ms(r)))
+        .collect())
+}
+
 fn top_folder_list(m: Many) -> Vec<(String, String)> {
     m.data
         .into_iter()
@@ -432,6 +469,15 @@ pub async fn folder_contents(
     p: &Project,
     folder_id: &str,
 ) -> Result<Vec<Item>, ApiError> {
+    Ok(folder_contents_rollups(api, p, folder_id).await?.0)
+}
+
+/// `folder_contents`, and the rollup of every child folder (id suffix, ms; 0 when missing).
+pub async fn folder_contents_rollups(
+    api: &Api,
+    p: &Project,
+    folder_id: &str,
+) -> Result<(Vec<Item>, Vec<(String, i64)>), ApiError> {
     // GET /data/v1/projects/{p}/folders/{urn}/contents?page[limit]=200
     let url = format!(
         "{}/folders/{}/contents?page[limit]=200",
@@ -439,11 +485,12 @@ pub async fn folder_contents(
         pct(&p.folder_urn(folder_id))
     );
     let mut out = Vec::new();
+    let mut rollups = Vec::new();
     for_each_page(api, url, |page| {
-        map_contents(p.pid, folder_id, page, &mut out)
+        map_contents(p.pid, folder_id, page, &mut out, &mut rollups)
     })
     .await?;
-    Ok(out)
+    Ok((out, rollups))
 }
 
 /// D1 `links.webView.href`: the file in the ACC web UI.
@@ -981,7 +1028,8 @@ mod tests {
           "data": [
             {"type":"folders","id":"urn:adsk.wipemea:fs.folder:co.F1",
              "attributes":{"name":"Ritningar","createTime":"2026-01-02T10:00:00Z",
-                           "lastModifiedTime":"2026-02-03T11:30:00.500Z","hidden":false},
+                           "lastModifiedTime":"2026-02-03T11:30:00.500Z",
+                           "lastModifiedTimeRollup":"2026-12-04T21:30:22.0000000Z","hidden":false},
              "relationships":{"parent":{"data":{"type":"folders","id":"urn:adsk.wipemea:fs.folder:co.ROOT"}}}},
             {"type":"folders","id":"urn:adsk.wipemea:fs.folder:co.H",
              "attributes":{"name":"Hidden","hidden":true}},
@@ -1010,8 +1058,11 @@ mod tests {
             Some("https://developer.api.autodesk.com/data/v1/x?page[offset]=200")
         );
         let mut out = Vec::new();
-        map_contents(7, "co.F1", &page, &mut out);
+        let mut rollups = Vec::new();
+        map_contents(7, "co.F1", &page, &mut out, &mut rollups);
         assert_eq!(out.len(), 2, "hidden folder and .URL shortcut are dropped");
+        // The rollup in the form ACC sends it (seven fraction digits), for the listed folder only.
+        assert_eq!(rollups, vec![("co.F1".to_string(), 1_796_419_822_000)]);
 
         let f = &out[0];
         assert_eq!(f.id, "co.F1");

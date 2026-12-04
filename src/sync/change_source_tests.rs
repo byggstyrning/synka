@@ -67,9 +67,12 @@ async fn default_config_never_calls_dm_v3_and_lists_instead() {
             .iter()
             .any(|t| t.contains("/data/v1/") && t.contains("/contents")));
         assert_eq!(p.change_source, ChangeSourceKind::PublicWalk);
-        if start != ChangeSourceKind::PublicWalk {
-            assert!(p.cursor.is_none(), "{start:?} kept its feed cursor");
-        }
+        // The feed's cursor is gone: what the walk leaves is its own rollup cursor.
+        assert!(
+            p.cursor.as_deref().is_none_or(|c| c.starts_with("acc:")),
+            "{start:?} kept its feed cursor: {:?}",
+            p.cursor
+        );
     }
 }
 

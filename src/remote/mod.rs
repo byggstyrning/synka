@@ -239,9 +239,21 @@ pub async fn folder_contents(
 #[derive(Default)]
 pub struct WalkCache {
     streambim_docs: tokio::sync::OnceCell<(streambim::DocsByFolder, Option<String>)>,
+    /// ACC: the rollup (ms) of every folder seen in this walk's listings, by id suffix.
+    acc_rollups: std::sync::Mutex<HashMap<String, i64>>,
 }
 
 impl WalkCache {
+    /// The rollup (ms, 0 when ACC sent none) of `folder_id` from a listing of this walk; None
+    /// when no listing of this walk showed the folder.
+    pub fn acc_rollup(&self, folder_id: &str) -> Option<i64> {
+        self.acc_rollups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(folder_id)
+            .copied()
+    }
+
     /// The StreamBIM documents listing's `meta.timestamp`, when this walk made that listing:
     /// the `since` cursor for the polls after the walk.
     pub fn streambim_timestamp(&self) -> Option<String> {
@@ -275,8 +287,26 @@ pub async fn walk_folder_contents(
                 .await?;
             streambim::folder_contents_from(&account.api, p, folder_id, docs).await
         }
-        Provider::Acc | Provider::Interaxo => folder_contents(ctx, p, folder_id).await,
+        Provider::Acc => {
+            let (items, rollups) = dm::folder_contents_rollups(&ctx.api, p, folder_id).await?;
+            cache
+                .acc_rollups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(rollups);
+            Ok(items)
+        }
+        Provider::Interaxo => folder_contents(ctx, p, folder_id).await,
     }
+}
+
+/// ACC: the rollup (ms) of every top folder the user sees, by id suffix, from one request.
+pub async fn acc_top_rollups(ctx: &Ctx, p: &Project) -> Result<HashMap<String, i64>, ApiError> {
+    let found = dm::top_folder_rollups(&ctx.api, &p.hub_id, &p.project_id).await?;
+    Ok(found
+        .into_iter()
+        .map(|(urn, at)| (urn_suffix(&urn).to_string(), at))
+        .collect())
 }
 
 /// A download handle for the version stored at `storage_urn` of item `item_id`.

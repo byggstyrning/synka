@@ -29,7 +29,7 @@ not requested. The registration must be Desktop, Mobile, Single-Page App with ca
 | List hubs | `GET /project/v1/hubs?filter[extension.type]=hubs:autodesk.bim360:Account` | `data[].id`, `attributes.name`, `attributes.region` |
 | List projects | `GET /project/v1/hubs/{hub}/projects?page[limit]=200`, all pages via `links.next.href` | `id`, `attributes.name`, `attributes.scopes`, root folder relationship. Projects without a root folder are skipped. |
 | Get project | `GET /project/v1/hubs/{hub}/projects/{project}` | `attributes.scopes`, root folder |
-| Top folders | `GET /project/v1/hubs/{hub}/projects/{project}/topFolders?projectFilesOnly=true&excludeDeleted=true` | `data[].id`, `attributes.name` or `displayName`. Hidden entries are dropped. Only folder URNs are kept. |
+| Top folders | `GET /project/v1/hubs/{hub}/projects/{project}/topFolders?projectFilesOnly=true&excludeDeleted=true` | `data[].id`, `attributes.name` or `displayName`, `attributes.lastModifiedTimeRollup` (rollup polls, below). Hidden entries are dropped. Only folder URNs are kept. |
 
 Public reference: Project API v1 (hubs, projects, topFolders).
 
@@ -40,7 +40,7 @@ Project paths are `/data/v1/projects/{project}`. URNs in path segments are perce
 
 | Call | Method and path | Notes |
 |---|---|---|
-| Folder listing | `GET .../folders/{urn}/contents?page[limit]=200`, all pages | Used for every folder on each poll. An HTTP 200 error body, a repeated next link or a cyclic next link fails the listing; it is never read as an empty folder. |
+| Folder listing | `GET .../folders/{urn}/contents?page[limit]=200`, all pages | Lists a populated folder on a full walk, and between full walks only when its rollup changed (below). An HTTP 200 error body, a repeated next link or a cyclic next link fails the listing; it is never read as an empty folder. Each child folder's `lastModifiedTimeRollup` is read too. |
 | Item and tip | `GET .../items/{lineage}`, then `GET .../items/{lineage}/tip` if `included[]` lacks the tip | Read before an upload so that a new version is not based on stale metadata. |
 | Web link | `links.webView.href` on item or folder | Used for "open in ACC" and "copy link". |
 | Create folder | `POST .../folders` (`folders:autodesk.bim360:Folder`) | Parent is a folder URN. |
@@ -95,7 +95,41 @@ and `documents:desktop-sync` feeds. Opaque sync tokens; page size 1000.
   written approval from Autodesk. When it is off, the engine never calls dm/v3 and drops any
   stored feed cursor.
 - The default change detection is the documented folder listing above, for populated folders
-  only, with the polling tiers in `DESIGN.md`.
+  only, with the polling tiers in `DESIGN.md` and the rollup polls below.
+
+## Folder rollups (measured 2026-12-04)
+
+Every folder carries `lastModifiedTimeRollup`, documented as the time "the folder or any of
+its children were last updated". `topFolders` returns it for every top folder, and `contents`
+for every child folder. Measured live in Byggstyrning Content with a scratch folder
+`Project Files/Synka-probe/a/b`, changed through Synka:
+
+| Change | What the rollup did |
+|---|---|
+| Upload a file three levels down | Every folder above it, up to Project Files, got the upload's time. |
+| New version | The same, up to Project Files. |
+| Rename a file | The same. (StreamBIM bumps no folder on a rename.) |
+| Move a file from `a/b` to `c` | Both chains: `b`, `a`, `c`, Synka-probe and Project Files. |
+| Delete a file | Its parent chain. The item stays in `contents` with `hidden: true`. |
+| Delete a folder | Its parent chain. The folder stays with `hidden: true`, renamed to a GUID. |
+| Create or rename a folder | Its parent chain. |
+
+- The rollup is recursive: in a read of the whole project (97 folders, 2,067 files) no folder's
+  rollup was older than anything below it, apart from one-second rounding.
+- Stamps are whole seconds, and the folders of one change can differ by a few seconds (4 s
+  measured for a move). The bump showed at the root within a second.
+- `contents?filter[lastModifiedTimeRollup]-ge=<RFC 3339>` filters child folders on the server.
+  Synka does not use it: the full listing already carries every child's rollup.
+
+Synka's rollup poll (ACC, between full walks): one `topFolders` request. When every top
+folder's rollup is exactly the one the cursor holds, nothing changed and the poll ends there.
+Otherwise it lists the changed populated top folders, then each populated subfolder whose
+rollup in its parent's listing is no older than the cursor's value less 60 s, level by level.
+The margin covers stamps a few seconds apart and a change that landed while the top folders
+were read; it lists the chain of the cursor's own change once more. The cursor
+(`acc:<id>=<epoch ms>,...` in the project row) holds each top folder's rollup, read before a
+full walk lists anything and at the start of each rollup poll. Full walks still run every hour, on start, after "Sync now" and when a top folder
+is missing from `topFolders`.
 
 ## Calls Synka does not make
 
