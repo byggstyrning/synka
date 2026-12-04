@@ -26,6 +26,10 @@ fn param(target: &str, key: &str) -> Option<String> {
 /// each folder's documents come from `docs`.
 async fn streambim(docs: Docs) -> Server {
     Server::new(move |r, _| {
+        // The real server refuses a filter value with whitespace in it (HTTP 500).
+        if r.target.contains(' ') || r.target.contains("%20") {
+            return Fault::reply(500, "illegal filter value");
+        }
         let data: Vec<Value> = if let Some(parent) = param(&r.target, "filter%5Bparent%5D=") {
             if parent == "0" {
                 (1..=FOLDERS)

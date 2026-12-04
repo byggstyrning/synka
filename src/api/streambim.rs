@@ -360,7 +360,7 @@ async fn live_documents(api: &Api, root: &str, filter: &str) -> Result<Vec<Value
     let mut skip = 0usize;
     for _ in 0..MAX_DOC_PAGES {
         let url = format!(
-            "{root}/documents?{filter}filter%5BisDeleted%5D=false             &page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
+            "{root}/documents?{filter}filter%5BisDeleted%5D=false&page%5Bskip%5D={skip}&page%5Blimit%5D={PAGE_LIMIT}"
         );
         let doc = get_json(api, &url).await?;
         let rows = resource_list(&doc)?;
@@ -1763,7 +1763,9 @@ mod tests {
         let listing = server.requests();
         assert_eq!(listing.len(), 1);
         assert!(
-            !listing[0].target.contains("folderId"),
+            !listing[0].target.contains("folderId")
+                && !listing[0].target.contains(' ')
+                && !listing[0].target.contains("%20"),
             "{}",
             listing[0].target
         );
