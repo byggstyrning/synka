@@ -489,6 +489,8 @@ Relationships:
 
 Folders have no `path` attribute. Build the tree from `parent` ids.
 
+**[LIVE]** (2026-12-04, projects 19513 and 19544) The folders listing ignores `page[skip]` and `page[limit]`: every call returns every folder (218 folders, about 105 KB, in one answer), with no `meta`. One request lists the whole tree.
+
 **Single folder:** `GET /project-{projectId}/api/v1/v2/folders/{folderId}` (`:1521-1554`). The web app fetches `GET folders/0` (`api/ifc-files.md:209`).
 
 ### 5.3 List documents
@@ -502,12 +504,12 @@ Source: `api/documents.md:47-161`. "Filtered by the current user's access rights
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `filter[text]` | string | `""` | Free-text search |
-| `filter[fileExtensions]` | string[] | — | The example is comma-separated: `pdf,ifc` (`:160`) |
+| `filter[fileExtensions]` | string[] | — | The example is comma-separated: `pdf,ifc` (`:160`). **[LIVE]** (2026-12-04) `filter[fileExtensions]=pdf` gives HTTP 500 "invalid character 'p'". Filter by extension locally. |
 | `filter[labelIds]` | int[] | — | Encoding unspecified. `api/ifc-files.md:198` shows `filter[labels]=["1025"]` (a different name, JSON array). |
 | `filter[noLabels]` | bool | `false` | |
 | `filter[buildingId]`, `filter[floorId]`, `filter[publishedIfc]`, `filter[starred]` | — | — | Not relevant for sync |
 | `filter[documentIds]` | int[] | — | Specific IDs |
-| `filter[folderId]` | int | `null` | Documents directly in this folder **[INFERRED]** |
+| `filter[folderId]` | int | `null` | Documents directly in this folder **[INFERRED]**. **[LIVE]** (2026-12-03, project 13588) **Ignored**: the answer is every document in the project. List the documents once and group them by `relationships.parent`. |
 | `filter[fromFolderId]` | int | `null` | "Filter from a specific folder ID". **[UNDOCUMENTED]** Possibly a whole subtree. |
 | `filter[isDeleted]` | bool | `null` | Deleted or non-deleted |
 | `filter[since]` | int64 | `null` | Epoch nanoseconds, for example `1577836800000000000` |
@@ -646,12 +648,32 @@ Use the JSON:API `/v2/documents` endpoint as the primary listing. Treat the expo
 
 - **[DOC]** There's no dedicated changes feed. Documents (`api/documents.md:84`) and folders (`:1474`) both accept `filter[since]=<epoch ns>`. The documents listing returns `meta.timestamp` in epoch ns (`:139`, `:150`).
 - **[DOC]** `isDeleted` may be combined with `since`. Only the *search* filters may not (`:69`).
-- **[INFERRED] Cursor pattern** (verify with a live test):
-  1. Full scan: `GET folders?filter[isDeleted]=false` plus paged `GET documents?filter[isDeleted]=false`. Save `cursor = meta.timestamp` from the **first** page, so changes made during the scan aren't missed.
-  2. Incremental, live items: `GET folders?filter[since]={cursor}` and `GET documents?filter[since]={cursor}&filter[isDeleted]=false`.
-  3. Incremental, deletions: `GET documents?filter[since]={cursor}&filter[isDeleted]=true`, and the same for folders.
-  4. Advance `cursor` to the new `meta.timestamp`. Folders have no documented `meta.timestamp`, so use the one from the documents call.
-- **[UNDOCUMENTED]** What `since` compares against: `last-modified`, or `deleted-date` too? Do moves, renames and label changes bump `last-modified`? Does a folder move bump its child documents? Does deleting a folder cascade, and does it bump the children? Run a full re-scan periodically as a safety net.
+- **[LIVE] Results** (2026-12-04, project 19513, read-only GETs plus test changes in a scratch folder made in the web app). Each step was probed with a cursor taken just before it:
+
+  | Change | `documents?filter[since]` | `folders?filter[since]` |
+  |---|---|---|
+  | Create a folder | — | The folder, and its parent (`last-modified` bumped to the same instant) |
+  | Upload a file | The document, `revision=1` | Every ancestor folder up to root, bumped to the document's time |
+  | Rename a file | The document, same `id`, new `filename` | Nothing |
+  | New revision | The document, same `id`, `revision=2` | Every ancestor folder |
+  | Move a file | The document with its new `parent` | The new parent only, not the old one |
+  | Rename a folder | Nothing (its documents aren't touched) | The folder |
+  | Delete a file | The document, `is-deleted=true`, `deleted-date` set | Every ancestor folder |
+  | Delete a folder | **Nothing**, even with documents in it | The folder only, `is-deleted=true`. Its subfolders are **not** marked deleted, and its documents get `is-deleted=true` with `deleted-date=null` and an **unchanged** `last-modified`, so `since` never shows them. |
+  | Restore a folder | **Nothing**: its documents come back live without showing up | The folder only, `is-deleted=false` |
+
+  Other findings:
+  - `since` compares against `last-modified`. A deletion sets `last-modified` to the deletion time.
+  - Without `filter[isDeleted]`, `since` returns live **and** deleted rows, for documents and folders alike. One documents call and one folders call cover a poll.
+  - The documents listing always carries `meta.timestamp` (epoch ns, server clock) and `meta.total`. Folders answers have no `meta`.
+  - A `since` call costs about 50 ms and a few hundred bytes when nothing changed (measured on 19513, 19544 and 13588).
+  - A folder's `last-modified` is **not** a reliable "something changed below" signal: renames and folder renames don't bump the ancestors.
+- **Delta recipe** (follows from the results):
+  1. Full listing: one `folders` call plus the flat, paged `documents?filter[isDeleted]=false`. Take the cursor from `meta.timestamp` of the **first** documents page.
+  2. Poll: `documents?filter[since]={cursor}`, then `folders?filter[since]={cursor}`, both without `isDeleted`. The new cursor is the documents call's `meta.timestamp`. Overlap is harmless, so subtracting a margin (say a minute) from the cursor guards against clock skew between servers.
+  3. A deleted folder in the folders answer: delete its whole known subtree locally, documents and subfolders. The API reports neither.
+  4. A folder that comes back from deleted, or a folder id Synka has never seen with a known parent, may bring documents `since` won't report. Do a full listing.
+  5. Keep a periodic full listing as a safety net.
 - **[DOC]** SSE (`GET /project-{id}/api/v1/sse/stat`, `/sse/notifications`) only documents the event types `report-export`, `users-import` and `report-import`. There are **no document-change events** (`api/realtime.md:55-61`). Polling is required.
 - **[DOC]** The web app itself polls `GET /v2/last-modifieds/{buildingId}` and `GET /v2/projects/{id}` about every 30 s (`api/sync.md:282`). `last-modifieds` is per *building* (3D model), not per document library (`api/projects.md:1052-1092`).
 
@@ -1083,7 +1105,7 @@ Documented HTTP statuses:
 | 8 | Current user | `user-profiles` response schema undocumented | `api/users.md:1341-1367` |
 | 9 | Projects | Unclear whether `/mgw/api/v3/projects` is user-scoped; integer vs string ids | `api/projects.md:304-306`, `:358` |
 | 10 | Documents filter | `filter[labelIds]` vs `filter[labels]`; array encoding | `api/documents.md:75`, `api/ifc-files.md:198` |
-| 11 | Delta | Exact `since` semantics (renames, moves, deletes, cascades) | `api/documents.md:84`, `:1474` |
+| 11 | Delta | ~~Exact `since` semantics~~ Answered live 2026-12-04, see §5.6. Folder deletes and restores don't reach the documents. | `api/documents.md:84`, `:1474` |
 | 12 | Checksums | None exposed | `api/documents.md:382-411` |
 | 13 | Download link | JSON `{data: "/documents/{id}/{rev}/download?token=..."}` vs plain text `documents/{id}/download/{filename}` | `api/documents.md:439-451` vs `:1726-1742` |
 | 14 | Download | Redirect to S3? Range/resume? Older revisions? | §6 |
@@ -1118,7 +1140,7 @@ Documented HTTP statuses:
 | Size | `attributes.filesize` |
 | Modified by | Documents: `uploaded-by` (email). Folders: `modified-by` (email). |
 | Delta cursor | `meta.timestamp` (epoch ns) → next `filter[since]` |
-| Tombstones | `filter[isDeleted]=true` with `filter[since]` |
+| Tombstones | `filter[since]` without `isDeleted` returns them. A deleted folder's subtree is not reported (§5.6) |
 | Download | `downloadlink` → GET (§6) |
 | Upload new | ticket → S3 PUT → POST documents (§7.6) |
 | Upload change | ticket → S3 PUT → POST document-revisions `{id}-{rev+1}` (§7.7). Before uploading, re-GET the document and abort as a conflict if `revision` moved. |
