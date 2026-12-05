@@ -18,8 +18,8 @@
 //! deleted locally and come back as a new item at the next full walk.
 //!
 //! A StreamBIM project with a `since` cursor lists no folders between full walks: it asks the
-//! server what changed since the cursor instead (two requests), and walks in full every
-//! SINCE_FULL_EVERY. See `since_poll` in the sync module.
+//! server what changed since the cursor instead (two requests), and walks in full only the first
+//! time and after "Sync now" (`full_wanted`). See `since_poll` in the sync module.
 //!
 //! An ACC project with a rollup cursor does the same with the folders' `lastModifiedTimeRollup`:
 //! one `topFolders` request when nothing changed, and listings only of the populated folders
@@ -43,14 +43,12 @@ pub(crate) const FULL_EVERY: Duration = Duration::from_secs(300);
 const ACC_FULL_MIN: Duration = Duration::from_secs(15 * 60);
 /// The longest full walk interval.
 const FULL_MAX: Duration = Duration::from_secs(60 * 60);
-/// How often a project that asks what changed between full walks (StreamBIM `since`, ACC folder
-/// rollups) still lists every populated folder: a safety net, since `since` cannot see into a
-/// restored folder, and a rollup only says where to look. Once a day: an hourly net was 96% of
-/// all requests of an idle install (measured 2026-12-05, 20 h of 0.3.22 with nothing changing).
-/// The time of the last full walk is kept in the DB (`full_walk_key`), so a restart does not
-/// start one either.
-pub(crate) const SINCE_FULL_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-
+/// A project that asks what changed (StreamBIM `since`, ACC folder rollups) walks in full only
+/// when it has to: the first time, after "Sync now", or when its cursor or top folders no longer
+/// fit. No timer: like Dropbox's and OneDrive's cursors and Nextcloud's ETags, the delta is
+/// trusted. An hourly net was 96% of an idle install's requests (measured 2026-12-05, 20 h of
+/// 0.3.22 with nothing changing). The last full walk is kept in the DB (`full_walk_key`), so a
+/// restart does not start one either.
 /// The kv key holding when `pid`'s last full walk started (epoch ms).
 pub(crate) fn full_walk_key(pid: Pid) -> String {
     format!("full_walk_at:{pid}")
@@ -139,15 +137,18 @@ impl Hot {
         self.wanted.remove(&pid);
     }
 
-    /// After a start: the last full walk of `pid` was `age` ago, as the DB remembers it. Kept
-    /// only when this run knows of none and none is wanted.
-    pub fn remember_walk(&mut self, pid: Pid, now: Instant, age: Duration) {
-        if self.wanted.contains(&pid) || self.full_at.contains_key(&pid) {
-            return;
+    /// After a start: the DB remembers a full walk of `pid`. Kept only when this run knows of
+    /// none and none is wanted.
+    pub fn remember_walk(&mut self, pid: Pid, now: Instant) {
+        if !self.knows_walk(pid) {
+            self.full_at.insert(pid, now);
         }
-        if let Some(at) = now.checked_sub(age) {
-            self.full_at.insert(pid, at);
-        }
+    }
+
+    /// True when a project that asks what changed must walk in full: it never did in this run
+    /// (and the DB remembers none), or one is wanted.
+    pub fn full_wanted(&self, pid: Pid) -> bool {
+        self.wanted.contains(&pid) || !self.full_at.contains_key(&pid)
     }
 
     /// True when this run knows when `pid` last walked in full, or wants it to.

@@ -673,7 +673,9 @@ Use the JSON:API `/v2/documents` endpoint as the primary listing. Treat the expo
   2. Poll: `documents?filter[since]={cursor}`, then `folders?filter[since]={cursor}`, both without `isDeleted`. The new cursor is the documents call's `meta.timestamp`. Overlap is harmless, so subtracting a margin (say a minute) from the cursor guards against clock skew between servers.
   3. A deleted folder in the folders answer: delete its whole known subtree locally, documents and subfolders. The API reports neither.
   4. A folder that comes back from deleted, or a folder id Synka has never seen with a known parent, may bring documents `since` won't report. Do a full listing.
-  5. Keep a periodic full listing as a safety net.
+  5. A full listing runs only the first time and after "Sync now" (decided 2026-12-05: an hourly
+     safety net was 96% of an idle install's requests). A restored folder shows up through the
+     `since` row of the folder itself; its contents are listed when the folder is opened.
 - **[DOC]** SSE (`GET /project-{id}/api/v1/sse/stat`, `/sse/notifications`) only documents the event types `report-export`, `users-import` and `report-import`. There are **no document-change events** (`api/realtime.md:55-61`). Polling is required.
 - **[DOC]** The web app itself polls `GET /v2/last-modifieds/{buildingId}` and `GET /v2/projects/{id}` about every 30 s (`api/sync.md:282`). `last-modifieds` is per *building* (3D model), not per document library (`api/projects.md:1052-1092`).
 

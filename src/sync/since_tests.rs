@@ -418,10 +418,12 @@ async fn sync_now_and_the_hourly_safety_net_walk_every_folder() {
     assert_eq!(sb.cursor(), Some(format!("sb:{clock}")));
     assert_eq!(sb.poll().await.1, "since");
 
-    // An hour later the safety net walks again.
-    let hour_ago = Instant::now().checked_sub(hot::SINCE_FULL_EVERY).unwrap();
-    sb.engine.st().hot.walked_all(sb.pid, hour_ago);
-    assert_eq!(sb.poll().await.1, "full");
+    // Time alone never walks in full again: a day later it is still a `since` poll.
+    let day_ago = Instant::now()
+        .checked_sub(Duration::from_secs(24 * 60 * 60))
+        .unwrap();
+    sb.engine.st().hot.walked_all(sb.pid, day_ago);
+    assert_eq!(sb.poll().await.1, "since");
 }
 
 #[test]

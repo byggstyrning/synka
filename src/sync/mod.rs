@@ -1813,7 +1813,7 @@ impl Engine {
     /// Between full walks, a StreamBIM project with a cursor (from its last full walk or `since`
     /// poll) asks the server what changed since then: two requests, whatever the number of
     /// folders. None when this poll must list folders: another provider, no cursor yet, or a
-    /// full walk is due (every SINCE_FULL_EVERY, after "Sync now", first poll after start).
+    /// full walk is wanted (`Hot::full_wanted`: the first one, or "Sync now").
     ///
     /// Only what is in a populated folder counts, as with a folder listing: an item that moved
     /// out of them, or is deleted, is deleted here. A deleted folder takes its subtree with it
@@ -1833,7 +1833,7 @@ impl Engine {
             return Ok(None);
         };
         self.recall_full_walk(p.pid, now).await?;
-        if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
+        if self.st().hot.full_wanted(p.pid) {
             return Ok(None);
         }
         // Two requests (documents, folders): two slots of the install's budget.
@@ -1872,8 +1872,8 @@ impl Engine {
     /// one `topFolders` request tells whether anything changed at all, and each listing tells
     /// which of the listed folder's subfolders to list next. A quiet project costs one request.
     ///
-    /// None when this poll must list as before: not ACC, no cursor yet, a full walk is due (every
-    /// SINCE_FULL_EVERY, after "Sync now", first poll after start), or a top folder is gone.
+    /// None when this poll must list as before: not ACC, no cursor yet, a full walk is wanted
+    /// (`Hot::full_wanted`: the first one, or "Sync now"), or a top folder is gone.
     async fn rollup_poll(
         self: &Arc<Self>,
         p: &Project,
@@ -1890,7 +1890,7 @@ impl Engine {
             return Ok(None);
         };
         self.recall_full_walk(p.pid, now).await?;
-        if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
+        if self.st().hot.full_wanted(p.pid) {
             return Ok(None);
         }
         let Some(tops) = self.acc_top_rollups(p).await? else {
@@ -1970,21 +1970,16 @@ impl Engine {
         Ok(Some((out, done.len())))
     }
 
-    /// After a start, take when `pid` last walked in full from the DB, so that a project with a
-    /// cursor does not walk in full on every start. A wall clock that went back counts as now.
+    /// After a start, take from the DB that `pid` walked in full before, so that a project with
+    /// a cursor does not walk in full on every start.
     async fn recall_full_walk(&self, pid: Pid, now: Instant) -> Result<()> {
         if self.st().hot.knows_walk(pid) {
             return Ok(());
         }
         let key = hot::full_walk_key(pid);
-        let Some(at) = db(&self.ctx, move |s| s.kv_get(&key))
-            .await?
-            .and_then(|v| v.parse::<i64>().ok())
-        else {
-            return Ok(());
-        };
-        let age = Duration::from_millis((now_ms() - at).max(0) as u64);
-        self.st().hot.remember_walk(pid, now, age);
+        if db(&self.ctx, move |s| s.kv_get(&key)).await?.is_some() {
+            self.st().hot.remember_walk(pid, now);
+        }
         Ok(())
     }
 

@@ -128,8 +128,9 @@ rollup in its parent's listing is no older than the cursor's value less 60 s, le
 The margin covers stamps a few seconds apart and a change that landed while the top folders
 were read; it lists the chain of the cursor's own change once more. The cursor
 (`acc:<id>=<epoch ms>,...` in the project row) holds each top folder's rollup, read before a
-full walk lists anything and at the start of each rollup poll. Full walks still run every hour, on start, after "Sync now" and when a top folder
-is missing from `topFolders`.
+full walk lists anything and at the start of each rollup poll. A full walk runs only the first time (the DB remembers it past a restart), after "Sync now" and
+when a top folder is missing from `topFolders`. There is no timed full walk: an hourly one was
+96% of an idle install's requests (2026-12-05).
 
 ## Calls Synka does not make
 

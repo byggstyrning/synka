@@ -468,7 +468,7 @@ async fn a_change_stamped_inside_the_margin_is_still_found() {
 }
 
 #[tokio::test]
-async fn sync_now_and_the_hourly_safety_net_list_every_folder() {
+async fn sync_now_lists_every_folder_and_time_alone_does_not() {
     let acc = setup("rollup-full").await;
     acc.engine.st().hot.want_full(acc.pid);
     let (_, kind, _) = acc.poll().await;
@@ -476,11 +476,11 @@ async fn sync_now_and_the_hourly_safety_net_list_every_folder() {
     let (_, kind, _) = acc.poll().await;
     assert_eq!(kind, "rollup");
 
-    // An hour after the last full walk.
-    let long_ago = Instant::now() - hot::SINCE_FULL_EVERY - Duration::from_secs(1);
-    acc.engine.st().hot.walked_all(acc.pid, long_ago);
+    // A day after the last full walk it is still a rollup poll.
+    let day_ago = Instant::now() - Duration::from_secs(24 * 60 * 60);
+    acc.engine.st().hot.walked_all(acc.pid, day_ago);
     let (_, kind, _) = acc.poll().await;
-    assert_eq!(kind, "full");
+    assert_eq!(kind, "rollup");
 }
 
 #[tokio::test]
@@ -529,13 +529,13 @@ async fn a_restart_polls_from_the_cursor_instead_of_walking_again() {
 }
 
 #[tokio::test]
-async fn a_restart_a_day_after_the_last_full_walk_walks_again() {
-    let acc = setup("rollup-restart-old").await;
-    let day_ago = now_ms() - hot::SINCE_FULL_EVERY.as_millis() as i64 - 1_000;
+async fn a_restart_without_a_remembered_walk_walks_again() {
+    let acc = setup("rollup-restart-unknown").await;
+    // A DB from before the walk was remembered.
     acc.f
         .ctx
         .store
-        .kv_set(&hot::full_walk_key(acc.pid), Some(&day_ago.to_string()))
+        .kv_set(&hot::full_walk_key(acc.pid), None)
         .unwrap();
     let engine = Engine::new(acc.f.ctx.clone());
     engine.st().tops_at.insert(acc.pid, Instant::now());
@@ -555,9 +555,4 @@ async fn sync_now_after_a_restart_still_walks_in_full() {
     let acc = Acc { engine, ..acc };
     let (_, kind, _) = acc.poll().await;
     assert_eq!(kind, "full", "the DB's walk does not override Sync now");
-}
-
-#[test]
-fn the_safety_net_walk_is_daily() {
-    assert_eq!(hot::SINCE_FULL_EVERY, Duration::from_secs(24 * 60 * 60));
 }
