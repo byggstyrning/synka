@@ -1774,6 +1774,13 @@ impl Engine {
         }
         let asked = !listed.is_empty();
         let folders = listed.len();
+        if full && asked {
+            // Remembered past a restart: a project with a fresh cursor then starts with a
+            // `since` or rollup poll, not another full walk.
+            let key = hot::full_walk_key(pid);
+            let at = (now_ms() - started.elapsed().as_millis() as i64).to_string();
+            db(&self.ctx, move |s| s.kv_set(&key, Some(&at))).await?;
+        }
         let mut out = Delta::default();
         let now = Instant::now();
         let mut st = self.st();
@@ -1825,6 +1832,7 @@ impl Engine {
         let Some(cursor) = p.cursor.as_deref().and_then(since_cursor) else {
             return Ok(None);
         };
+        self.recall_full_walk(p.pid, now).await?;
         if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
             return Ok(None);
         }
@@ -1881,6 +1889,7 @@ impl Engine {
         let Some(seen) = p.cursor.as_deref().and_then(rollup_cursor) else {
             return Ok(None);
         };
+        self.recall_full_walk(p.pid, now).await?;
         if self.st().hot.full_due(p.pid, now, hot::SINCE_FULL_EVERY) {
             return Ok(None);
         }
@@ -1959,6 +1968,24 @@ impl Engine {
         }
         out.new_cursor = Some(rollup_cursor_text(&tops));
         Ok(Some((out, done.len())))
+    }
+
+    /// After a start, take when `pid` last walked in full from the DB, so that a project with a
+    /// cursor does not walk in full on every start. A wall clock that went back counts as now.
+    async fn recall_full_walk(&self, pid: Pid, now: Instant) -> Result<()> {
+        if self.st().hot.knows_walk(pid) {
+            return Ok(());
+        }
+        let key = hot::full_walk_key(pid);
+        let Some(at) = db(&self.ctx, move |s| s.kv_get(&key))
+            .await?
+            .and_then(|v| v.parse::<i64>().ok())
+        else {
+            return Ok(());
+        };
+        let age = Duration::from_millis((now_ms() - at).max(0) as u64);
+        self.st().hot.remember_walk(pid, now, age);
+        Ok(())
     }
 
     /// The rollups a full ACC walk starts from: the top folders' rollups, read before the walk

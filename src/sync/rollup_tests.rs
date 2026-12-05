@@ -515,3 +515,49 @@ fn a_rollup_cursor_is_read_only_from_its_own_kind() {
     assert_eq!(rollup_cursor("acc:=1"), None);
     assert_eq!(since_cursor(&text), None);
 }
+
+#[tokio::test]
+async fn a_restart_polls_from_the_cursor_instead_of_walking_again() {
+    let acc = setup("rollup-restart").await;
+    // A new engine on the same DB: the in-memory tiers are gone, the DB remembers the walk.
+    let engine = Engine::new(acc.f.ctx.clone());
+    engine.st().tops_at.insert(acc.pid, Instant::now());
+    let acc = Acc { engine, ..acc };
+    let (_, kind, listed) = acc.poll().await;
+    assert_eq!(kind, "rollup", "{listed:?}");
+    assert!(listed.is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_a_day_after_the_last_full_walk_walks_again() {
+    let acc = setup("rollup-restart-old").await;
+    let day_ago = now_ms() - hot::SINCE_FULL_EVERY.as_millis() as i64 - 1_000;
+    acc.f
+        .ctx
+        .store
+        .kv_set(&hot::full_walk_key(acc.pid), Some(&day_ago.to_string()))
+        .unwrap();
+    let engine = Engine::new(acc.f.ctx.clone());
+    engine.st().tops_at.insert(acc.pid, Instant::now());
+    let acc = Acc { engine, ..acc };
+    let (_, kind, _) = acc.poll().await;
+    assert_eq!(kind, "full");
+    let (_, kind, _) = acc.poll().await;
+    assert_eq!(kind, "rollup", "the walk was remembered again");
+}
+
+#[tokio::test]
+async fn sync_now_after_a_restart_still_walks_in_full() {
+    let acc = setup("rollup-restart-sync-now").await;
+    let engine = Engine::new(acc.f.ctx.clone());
+    engine.st().tops_at.insert(acc.pid, Instant::now());
+    engine.st().hot.want_full(acc.pid);
+    let acc = Acc { engine, ..acc };
+    let (_, kind, _) = acc.poll().await;
+    assert_eq!(kind, "full", "the DB's walk does not override Sync now");
+}
+
+#[test]
+fn the_safety_net_walk_is_daily() {
+    assert_eq!(hot::SINCE_FULL_EVERY, Duration::from_secs(24 * 60 * 60));
+}

@@ -45,8 +45,16 @@ const ACC_FULL_MIN: Duration = Duration::from_secs(15 * 60);
 const FULL_MAX: Duration = Duration::from_secs(60 * 60);
 /// How often a project that asks what changed between full walks (StreamBIM `since`, ACC folder
 /// rollups) still lists every populated folder: a safety net, since `since` cannot see into a
-/// deleted or restored folder, and a rollup only says where to look.
-pub(crate) const SINCE_FULL_EVERY: Duration = FULL_MAX;
+/// restored folder, and a rollup only says where to look. Once a day: an hourly net was 96% of
+/// all requests of an idle install (measured 2026-12-05, 20 h of 0.3.22 with nothing changing).
+/// The time of the last full walk is kept in the DB (`full_walk_key`), so a restart does not
+/// start one either.
+pub(crate) const SINCE_FULL_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The kv key holding when `pid`'s last full walk started (epoch ms).
+pub(crate) fn full_walk_key(pid: Pid) -> String {
+    format!("full_walk_at:{pid}")
+}
 /// A poll can come up to 10 % early (jitter). A full walk this close to due is done now, so a
 /// project on the 300 s tier lists everything on every poll.
 const EARLY: Duration = Duration::from_secs(30);
@@ -88,6 +96,9 @@ pub(crate) struct Hot {
     spots: HashMap<Pid, HashMap<Spot, Instant>>,
     /// When a walk last listed every populated folder of the project.
     full_at: HashMap<Pid, Instant>,
+    /// Projects whose next poll lists every populated folder whatever `full_at` says ("Sync
+    /// now", a missing top folder).
+    wanted: HashSet<Pid>,
 }
 
 impl Hot {
@@ -115,24 +126,45 @@ impl Hot {
     /// True when the next poll of `pid` must list every populated folder: its last full walk is
     /// `every` old (`full_every`), or there was none.
     pub fn full_due(&self, pid: Pid, now: Instant, every: Duration) -> bool {
-        self.full_at
-            .get(&pid)
-            .is_none_or(|at| now.saturating_duration_since(*at) + EARLY >= every)
+        self.wanted.contains(&pid)
+            || self
+                .full_at
+                .get(&pid)
+                .is_none_or(|at| now.saturating_duration_since(*at) + EARLY >= every)
     }
 
     /// A walk that started at `at` listed every populated folder of `pid`.
     pub fn walked_all(&mut self, pid: Pid, at: Instant) {
         self.full_at.insert(pid, at);
+        self.wanted.remove(&pid);
+    }
+
+    /// After a start: the last full walk of `pid` was `age` ago, as the DB remembers it. Kept
+    /// only when this run knows of none and none is wanted.
+    pub fn remember_walk(&mut self, pid: Pid, now: Instant, age: Duration) {
+        if self.wanted.contains(&pid) || self.full_at.contains_key(&pid) {
+            return;
+        }
+        if let Some(at) = now.checked_sub(age) {
+            self.full_at.insert(pid, at);
+        }
+    }
+
+    /// True when this run knows when `pid` last walked in full, or wants it to.
+    pub fn knows_walk(&self, pid: Pid) -> bool {
+        self.wanted.contains(&pid) || self.full_at.contains_key(&pid)
     }
 
     /// The next poll of `pid` lists every populated folder ("Sync now").
     pub fn want_full(&mut self, pid: Pid) {
         self.full_at.remove(&pid);
+        self.wanted.insert(pid);
     }
 
     pub fn forget(&mut self, pid: Pid) {
         self.spots.remove(&pid);
         self.full_at.remove(&pid);
+        self.wanted.remove(&pid);
     }
 }
 
