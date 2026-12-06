@@ -231,7 +231,7 @@ public sealed partial class OverviewPage : Page
         var echo = EchoTexts.Contains(text.TrimEnd('…', '.', ' '))
             || (!string.IsNullOrEmpty(error) && text.Contains(error, StringComparison.Ordinal));
         var routineSync = status?.State is "synced" or "syncing" or "waiting" or "attention";
-        SetText(StatusText, explanation ?? (routineSync || echo ? string.Empty : text));
+        SetText(StatusText, explanation ?? PaceLine(status) ?? (routineSync || echo ? string.Empty : text));
         SetVisibility(StatusText, StatusText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible);
 
         SetText(AccountText, AccountSummary(status));
@@ -277,6 +277,21 @@ public sealed partial class OverviewPage : Page
     private static string SignInSettingsText() => Engine.ProviderOffered(ProviderNames.Interaxo)
         ? Lang.T("Logga in på StreamBIM eller Interaxo under Konton.", "Sign in to StreamBIM or Interaxo under Accounts.")
         : Lang.T("Logga in på ACC eller StreamBIM under Konton.", "Sign in to ACC or StreamBIM under Accounts.");
+
+    /// <summary>
+    /// How often the engine looks for changes in the cloud, so a quiet hero does not read as
+    /// "nothing will happen": the engine's QUIET_POLL (15 min) and its backoff after a failed check.
+    /// </summary>
+    private static string? PaceLine(StatusInfo? status) => status?.State switch
+    {
+        "synced" => Lang.T(
+            "Synka letar efter ändringar i molnet var 15:e minut, oftare i ett projekt du arbetar i. Klicka på Synka nu för att hämta direkt.",
+            "Synka looks for changes in the cloud every 15 minutes, more often in a project you work in. Click Sync now to fetch them right away."),
+        "error" => Lang.T(
+            "Synka försöker igen om en kvart och väntar sedan längre, upp till en timme. Klicka på Synka nu för att försöka direkt.",
+            "Synka tries again in 15 minutes and then waits longer, up to an hour. Click Sync now to try right away."),
+        _ => null,
+    };
 
     /// <summary>The engine's one-liner while any sign-in waits for a browser. It is generic: StreamBIM has no browser.</summary>
     private const string BrowserWaitText = "Väntar på inloggning i webbläsaren…";

@@ -94,13 +94,18 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
    Autodesk. When off, the engine never calls dm/v3 and drops any stored feed cursor.
    - Default: public `data/v1 folders/{f}/contents`, but only for folders that are
      **populated** locally (on-demand population makes this small), with tiered intervals.
-   - Tiers: 30 s while active (callbacks or file activity in the last 10 min), 120 s, 300 s,
-     720 s when the user is idle; ±10 % jitter; immediate poll after a local mutation or menu "Sync now".
+   - Pace: 30 s (`poll_active_secs`) in a project the user works in (callbacks or file activity
+     in the last 10 min), else every 15 min (`QUIET_POLL`), also when the computer is idle and
+     whatever the number of projects; ±10 % jitter; immediate poll after a local mutation, the
+     user's return after 30 min idle, or "Sync now". The overview says so, so a quiet app is
+     not read as stuck.
+   - A failed poll waits 15 min, 30 min, then 60 min while it keeps failing on the server's
+     side; with no network it retries after 30 s, doubling to 8 min (`fail_delay`).
    - A walk lists 4 folders at a time and stops at the first failure.
    - StreamBIM lists per folder (`sync::hot`). Between full walks a poll lists only the folders
      where the user worked (opened, saved, renamed, deleted) or a poll found a remote change in
-     the last 10 min. Every populated folder is still listed at least every 300 s, after
-     "Sync now" and on the first poll. A poll that finds an item gone from an active folder
+     the last 10 min. Every populated folder is listed in full only on the first poll and
+     after "Sync now" (no timer: see `sync::hot`). A poll that finds an item gone from an active folder
      lists the quiet folders too, so a move into one of them stays a move. Rendra publishes no
      limits but warns against high-frequency polling, and each StreamBIM folder costs at least
      two requests (subfolders, then documents).

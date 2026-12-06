@@ -272,5 +272,6 @@ silently truncate a folder.
   entries and links are not synced.
 - Locks on StreamBIM and Interaxo; the Explorer verbs are not active on any provider yet.
 - Delta feeds: both new providers use the listing walk of populated folders, like ACC.
-  StreamBIM's polls list only its active folders between full walks every 300 s
+  StreamBIM's polls ask what changed since the last check; a full walk runs only the first time
+  and after Sync now
   (`sync::hot`, DESIGN.md §3).

@@ -115,7 +115,7 @@
             </tk:SettingsCard>
 
             <tk:SettingsCard Header="{loc:T Sv='Hur ofta molnet kontrolleras', En='How often the cloud is checked'}"
-                             Description="{loc:T Sv='Sekunder mellan kontrollerna medan du arbetar, 15–300. Motorn kontrollerar glesare när datorn inte används.', En='Seconds between the checks while you work, 15–300. The engine checks less often when the computer is idle.'}">
+                             Description="{loc:T Sv='Sekunder mellan kontrollerna i ett projekt du arbetar i, 15–300. Övriga projekt kontrolleras var 15:e minut. Synka nu på Översikt kontrollerar alla projekt direkt.', En='Seconds between the checks in a project you work in, 15–300. Other projects are checked every 15 minutes. Sync now on the Overview checks every project right away.'}">
                 <tk:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE916;" />
                 </tk:SettingsCard.HeaderIcon>

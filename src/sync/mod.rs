@@ -128,7 +128,14 @@ pub(crate) const APP_NAME: &str = "Synka";
 /// Shown instead of an update check when `Config::update_channel` is empty (updates are off).
 pub(crate) const UPDATES_OFF: &str = "Uppdateringskontrollen är avstängd. Nya versioner av Synka delas via den interna OneDrive-mappen.";
 const ACTIVE_WINDOW: Duration = Duration::from_secs(10 * 60);
-const RECENT_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// A project the user is not working in is checked this often, whether the computer is in use
+/// or not. The app says so (`QUIET_POLL` is the "var 15:e minut" of the overview and settings);
+/// Sync now checks at once.
+const QUIET_POLL: Duration = Duration::from_secs(15 * 60);
+/// A project whose poll failed on the server's side waits QUIET_POLL, then twice and four
+/// times as long. A transport error (no network) sends nothing and retries sooner, see
+/// `fail_delay`.
+const FAIL_CAP: Duration = Duration::from_secs(60 * 60);
 const IDLE_MS: u64 = 30 * 60 * 1000;
 const STATUS_GAP: Duration = Duration::from_millis(500);
 /// Collapse a double-click without blocking a deliberate retry of a failed browser tab.
@@ -155,7 +162,7 @@ const SUPPRESS: Duration = Duration::from_secs(5);
 /// rename-to-temp, then a new file under the same name) becomes a new version instead of a
 /// delete plus a new file with a lost version history.
 const DELETE_GRACE_MS: i64 = 15_000;
-/// While the user is idle the next poll may be 12 minutes away; check this often whether they
+/// While the user is idle the next poll may be 15 minutes away; check this often whether they
 /// came back, so the first poll after a break is immediate.
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 /// `local_bytes` is recomputed at most this often, and only while a window is connected.
@@ -1490,7 +1497,6 @@ impl Engine {
     fn finish_poll(self: &Arc<Self>, pid: Pid, r: Result<bool>) {
         let now = Instant::now();
         let provider = self.provider_of(pid);
-        let projects = self.ctx.store.projects().map_or(1, |all| all.len());
         {
             let mut st = self.st();
             st.polling.remove(&pid);
@@ -1505,12 +1511,7 @@ impl Engine {
                     if asked {
                         self.ctx.throttle.ok(provider);
                     }
-                    let (d, idle) = interval_secs(
-                        self.ctx.cfg_now().poll_active_secs,
-                        &st,
-                        pid,
-                        projects,
-                    );
+                    let (d, idle) = interval_secs(self.ctx.cfg_now().poll_active_secs, &st, pid);
                     st.idle_parked |= idle;
                     d
                 }
@@ -1529,14 +1530,15 @@ impl Engine {
                         *c += 1;
                         *c
                     };
-                    if is_transport(&e) {
+                    let transport = is_transport(&e);
+                    if transport {
                         st.offline.insert(provider);
                         debug!("nätverksfel, backoff: {e:#}");
                     } else {
                         warn!("synk misslyckades: {e:#}");
                         st.last_error = Some(short(format!("{e:#}")));
                     }
-                    Duration::from_secs((30u64 << (n - 1).min(4)).min(600))
+                    fail_delay(n, transport)
                 }
             };
             if st.next_due.contains_key(&pid) {
@@ -5037,31 +5039,32 @@ fn idle_ms() -> u64 {
     }
 }
 
-/// Poll interval tiers: idle (> 30 min) 720 s; active (activity < 10 min) poll_active_secs;
-/// recent (< 1 h) 120 s; else 300 s. The bool is true for the idle tier.
-/// With many projects the recent, quiet and idle tiers stretch (see `stretch`); a project the
-/// user works in keeps its pace.
-fn interval_secs(poll_active_secs: u64, st: &St, pid: Pid, projects: usize) -> (Duration, bool) {
+/// Poll interval: poll_active_secs for a project the user works in (activity in the last
+/// 10 min, and the computer in use), else QUIET_POLL. The bool is true while the computer is
+/// idle, so the user's return polls at once (`wake_if_user_returned`).
+/// A quiet check costs 1–2 requests, so the pace does not stretch with the number of projects:
+/// 100 projects make at most about 13 requests a minute.
+fn interval_secs(poll_active_secs: u64, st: &St, pid: Pid) -> (Duration, bool) {
     if idle_ms() > IDLE_MS {
-        return (Duration::from_secs(stretch(720, projects, 3600)), true);
+        return (QUIET_POLL, true);
     }
     let d = match st.activity.get(&pid).map(|t| t.elapsed()) {
         Some(e) if e < ACTIVE_WINDOW => Duration::from_secs(poll_active_secs.max(5)),
-        Some(e) if e < RECENT_WINDOW => Duration::from_secs(stretch(120, projects, 600)),
-        _ => Duration::from_secs(stretch(300, projects, 1800)),
+        _ => QUIET_POLL,
     };
     (d, false)
 }
 
-/// Projects polled at the base pace. Above it every tier but "active" grows in step with the
-/// count, so the requests per minute stay about the same: 100 projects poll 4× slower.
-const POLL_BASE_PROJECTS: usize = 25;
-
-fn stretch(base_secs: u64, projects: usize, cap_secs: u64) -> u64 {
-    if projects <= POLL_BASE_PROJECTS {
-        return base_secs;
+/// The wait after the `n`th failed poll in a row. A server error (a 502 that lasts a day) waits
+/// QUIET_POLL, 30 min, then 60 min. A transport error reached no server: it retries after 30 s,
+/// doubling to 8 min, so the sync resumes soon after the network is back.
+fn fail_delay(n: u32, transport: bool) -> Duration {
+    let n = n.max(1) - 1;
+    if transport {
+        Duration::from_secs((30u64 << n.min(4)).min(600))
+    } else {
+        (QUIET_POLL * (1u32 << n.min(2))).min(FAIL_CAP)
     }
-    (base_secs * projects as u64 / POLL_BASE_PROJECTS as u64).min(cap_secs.max(base_secs))
 }
 
 /// Swedish status line for the synced state: "Senast synkad 14:32".
@@ -6680,7 +6683,11 @@ fn since_cursor_text(timestamp: &str) -> String {
 
 /// The epoch-ns timestamp in a StreamBIM `since` cursor, or None for another kind of cursor.
 fn since_cursor(cursor: &str) -> Option<i64> {
-    cursor.strip_prefix("sb:")?.parse().ok().filter(|ns| *ns > 0)
+    cursor
+        .strip_prefix("sb:")?
+        .parse()
+        .ok()
+        .filter(|ns| *ns > 0)
 }
 
 /// The delta of a StreamBIM `since` answer, against the DB, and the folders where something
@@ -8611,8 +8618,10 @@ fn change_list(changes: &[(Option<Item>, Option<Item>)]) -> String {
     if changes.len() > CHANGE_LIST_MAX {
         lines.push(format!("… +{}", changes.len() - CHANGE_LIST_MAX));
     }
-    lines.join("
-")
+    lines.join(
+        "
+",
+    )
 }
 
 /// "1 fil" / "2 filer".
@@ -11529,12 +11538,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn polling_slows_down_with_many_projects() {
-        assert_eq!(stretch(300, 1, 1800), 300);
-        assert_eq!(stretch(300, 25, 1800), 300);
-        assert_eq!(stretch(300, 100, 1800), 1200);
-        assert_eq!(stretch(300, 400, 1800), 1800, "capped");
-        assert_eq!(stretch(120, 50, 600), 240);
+    fn a_failing_project_waits_a_quarter_then_up_to_an_hour() {
+        let m = |s: u64| Duration::from_secs(s * 60);
+        assert_eq!(fail_delay(1, false), m(15));
+        assert_eq!(fail_delay(2, false), m(30));
+        assert_eq!(fail_delay(3, false), m(60));
+        assert_eq!(fail_delay(40, false), m(60), "capped");
+        assert_eq!(
+            fail_delay(1, true),
+            Duration::from_secs(30),
+            "no network: soon"
+        );
+        assert_eq!(fail_delay(9, true), m(8));
     }
 
     #[test]
@@ -11544,7 +11559,13 @@ pub(crate) mod tests {
             let id = format!("co.F{i}");
             f.ctx
                 .store
-                .upsert_item(&row(&f.p, &id, Some("co.ROOT"), &format!("D{i}"), Kind::Folder))
+                .upsert_item(&row(
+                    &f.p,
+                    &id,
+                    Some("co.ROOT"),
+                    &format!("D{i}"),
+                    Kind::Folder,
+                ))
                 .unwrap();
             let mut req = delete_req(&f, &id, &f.dir.join(format!("D{i}")));
             req.identity = ph::encode_identity(Kind::Folder, f.p.pid, &id);
@@ -12717,8 +12738,15 @@ pub(crate) mod tests {
             "decode: {}: cannot replace it with an ordinary file upload.",
             crate::api::dm::CLOUD_MODEL_REFUSAL
         );
-        f.ctx.store.job_failed(job, now_ms(), &refusal, true).unwrap();
-        assert!(f.ctx.store.has_cloud_model_refusal(f.p.pid, &old.id).unwrap());
+        f.ctx
+            .store
+            .job_failed(job, now_ms(), &refusal, true)
+            .unwrap();
+        assert!(f
+            .ctx
+            .store
+            .has_cloud_model_refusal(f.p.pid, &old.id)
+            .unwrap());
 
         let delta = Delta {
             deletes: vec![old.id.clone()],
