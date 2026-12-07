@@ -1365,6 +1365,17 @@ public sealed class EngineClient : INotifyPropertyChanged
     /// <summary>Puts the failed jobs back in the queue. The result shows in `status`.</summary>
     public Task<Ack> RetryFailedAsync() => SendAsync("retry_failed");
 
+    /// <summary>Puts one failed job back in the queue (`status.failed[].job_id`).</summary>
+    public Task<Ack> RetryJobAsync(long jobId) =>
+        SendAsync("retry_job", new Dictionary<string, object?> { ["job_id"] = jobId });
+
+    /// <summary>
+    /// Rebuilds one folder (absolute path inside a project) from the cloud. Unsynced local
+    /// changes in it are saved aside first, by the engine.
+    /// </summary>
+    public Task<Ack> ResetFolderAsync(string path) =>
+        SendAsync("reset", new Dictionary<string, object?> { ["path"] = path });
+
     /// <summary>Clears the activity list in the engine and every connected window.</summary>
     public Task<Ack> ClearActivityAsync() => SendAsync("clear_activity");
 

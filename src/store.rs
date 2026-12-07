@@ -64,6 +64,16 @@ pub struct OutboxJob {
 /// (kind, dead, attempts, last error) of one outbox job, for diagnostics.
 pub type JobSummary = (String, bool, i64, Option<String>);
 
+/// One failed (dead = 1) outbox job, for the window's list of failed items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadJob {
+    pub id: i64,
+    pub pid: Pid,
+    pub kind: String,
+    pub item: Option<String>,
+    pub error: Option<String>,
+}
+
 /// Held deletes in one project: how many file jobs, how many folder jobs, and their weight
 /// (a folder's weight counts what it contains).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1439,6 +1449,35 @@ impl Store {
         Ok(())
     }
 
+    /// Failed jobs (dead = 1), newest first, at most `limit`. Errors are cut to 300 characters.
+    pub fn dead_jobs(&self, limit: i64) -> Result<Vec<DeadJob>> {
+        let c = self.conn()?;
+        collect(
+            &c,
+            "SELECT id, pid, kind, item, substr(last_error, 1, 300) FROM outbox              WHERE dead = 1 ORDER BY id DESC LIMIT ?1",
+            params![limit],
+            |r| {
+                Ok(DeadJob {
+                    id: r.get(0)?,
+                    pid: r.get(1)?,
+                    kind: r.get(2)?,
+                    item: r.get(3)?,
+                    error: r.get(4)?,
+                })
+            },
+        )
+    }
+
+    /// Revive one failed job (the user asked to try it again). False when it is not failed.
+    pub fn retry_dead_job(&self, id: i64) -> Result<bool> {
+        let c = self.conn()?;
+        let n = c.execute(
+            "UPDATE outbox SET dead = 0, attempts = 0, next_ms = 0 WHERE id = ?1 AND dead = 1",
+            params![id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Revive every dead job (the user asked to try again). Returns how many.
     pub fn retry_dead_jobs(&self) -> Result<usize> {
         let mut c = self.conn()?;
@@ -2066,6 +2105,18 @@ mod tests {
 
         store.job_done(a).unwrap();
         assert_eq!(store.job_counts().unwrap(), (0, 1));
+
+        // failed jobs are listed with their item and error, and one can be revived alone
+        let listed = store.dead_jobs(10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id, listed[0].error.as_deref()),
+            (b, Some("permanent"))
+        );
+        assert!(store.retry_dead_job(b).unwrap());
+        assert!(!store.retry_dead_job(b).unwrap(), "no longer failed");
+        assert_eq!(store.job_counts().unwrap(), (1, 0));
+        store.job_failed(b, 0, "permanent", true).unwrap();
 
         // dead jobs can be revived
         assert_eq!(store.retry_dead_jobs().unwrap(), 1);

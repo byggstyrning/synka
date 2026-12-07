@@ -89,8 +89,8 @@ pub(crate) use reset::project_resetting;
 use crate::api::syncfeed;
 use crate::api::syncfeed::FeedError;
 use crate::app::{
-    AccountStatus, Ctx, CtxRef, HeldDeletes, HubList, SettingsView, Severity, SignInKey, Status,
-    StreamBimLogin, StreamBimServer, Transfer, TrayCmd, UiMsg,
+    AccountStatus, Ctx, CtxRef, FailedItem, HeldDeletes, HubList, SettingsView, Severity,
+    SignInKey, Status, StreamBimLogin, StreamBimServer, Transfer, TrayCmd, UiMsg,
 };
 use crate::auth::{UserInfo, INTERAXO_DEFAULT_REDIRECT};
 use crate::cf::callbacks as cb;
@@ -269,6 +269,9 @@ struct St {
     /// Providers whose last request failed for lack of a network. Their projects do not poll, and
     /// their jobs wait (without an attempt). Cleared by a good poll of the provider.
     offline: HashSet<Provider>,
+    /// Projects whose server is not running (`server_asleep`), by name: shown as offline, not
+    /// as an error. Cleared by a good poll of the project.
+    asleep: HashMap<Pid, String>,
     outbox_running: bool,
     outbox_next: Option<Instant>,
     update_due: Option<Instant>,
@@ -1140,6 +1143,7 @@ impl Engine {
                 for pid in paused {
                     st.next_due.remove(&pid);
                     st.fails.remove(&pid);
+                    st.asleep.remove(&pid);
                     st.activity.remove(&pid);
                     st.hot.forget(pid);
                 }
@@ -1503,6 +1507,9 @@ impl Engine {
             let delay = match r {
                 Ok(asked) => {
                     st.fails.remove(&pid);
+                    if let Some(name) = st.asleep.remove(&pid) {
+                        info!("{name} svarar igen");
+                    }
                     st.offline.remove(&provider);
                     st.last_error = None;
                     st.last_ok_ms = Some(now_ms());
@@ -1534,6 +1541,16 @@ impl Engine {
                     if transport {
                         st.offline.insert(provider);
                         debug!("nätverksfel, backoff: {e:#}");
+                    } else if server_asleep(provider, &e) {
+                        let name = self
+                            .ctx
+                            .store
+                            .project(pid)
+                            .ok()
+                            .flatten()
+                            .map_or_else(|| pid.to_string(), |p| p.name);
+                        info!("{name} är offline hos {}: {e:#}", provider.label());
+                        st.asleep.insert(pid, name);
                     } else {
                         warn!("synk misslyckades: {e:#}");
                         st.last_error = Some(short(format!("{e:#}")));
@@ -3309,6 +3326,16 @@ impl Engine {
                     async move { me.confirm_deletes(&project_id, confirm).await },
                 );
             }
+            TrayCmd::RetryJob { job_id } => {
+                match db(&self.ctx, move |s| s.retry_dead_job(job_id)).await {
+                    Ok(true) => info!("försöker igen med jobb {job_id}"),
+                    Ok(false) => debug!("jobb {job_id} är inte misslyckat"),
+                    Err(e) => warn!("kunde inte starta om jobb {job_id}: {e:#}"),
+                }
+                self.st().outbox_next = Some(Instant::now());
+                self.publish();
+                self.wake.notify_one();
+            }
             TrayCmd::RetryFailed => {
                 match db(&self.ctx, |s| s.retry_dead_jobs()).await {
                     Ok(n) => info!("försöker igen med {n} misslyckade jobb"),
@@ -3577,6 +3604,7 @@ impl Engine {
             st.activity.remove(&pid);
             st.hot.forget(pid);
             st.fails.remove(&pid);
+            st.asleep.remove(&pid);
         }
         let ctx = self.ctx.clone();
         let p3 = p.clone();
@@ -4256,6 +4284,7 @@ impl Engine {
                 })
             })
             .collect();
+        let failed_items = failed_items(&self.ctx);
         let accounts = self.account_statuses();
         let user = status_user(&accounts);
         let signed_in = accounts.iter().any(|a| a.signed_in);
@@ -4283,7 +4312,7 @@ impl Engine {
         } else {
             HashMap::new()
         };
-        let (state, text, error, transfers) = {
+        let (state, text, error, transfers, offline_projects) = {
             let mut st = self.st();
             st.last_status = Some(Instant::now());
             let mut transfers: Vec<Transfer> = st.transfers.values().cloned().collect();
@@ -4358,7 +4387,9 @@ impl Engine {
                     }
                 }
             };
-            (state, text, st.last_error.clone(), transfers)
+            let mut asleep: Vec<String> = st.asleep.values().cloned().collect();
+            asleep.sort();
+            (state, text, st.last_error.clone(), transfers, asleep)
         };
         self.ctx.ui.send(UiMsg::Status(Status {
             user,
@@ -4370,6 +4401,8 @@ impl Engine {
             transfers,
             sync_root: self.ctx.paths.sync_root.display().to_string(),
             held_deletes,
+            failed: failed_items,
+            offline_projects,
             local_bytes: self.st().local_bytes,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
             accounts,
@@ -5053,6 +5086,59 @@ fn interval_secs(poll_active_secs: u64, st: &St, pid: Pid) -> (Duration, bool) {
         _ => QUIET_POLL,
     };
     (d, false)
+}
+
+/// A project's server is not running. StreamBIM puts an unused project to sleep and answers
+/// its API with 502 until someone opens it in the web app ("Please wait a moment while we start
+/// your project"): the project is offline, not broken, and nothing in it can have changed.
+fn server_asleep(provider: Provider, e: &anyhow::Error) -> bool {
+    provider == Provider::StreamBim
+        && e.chain().any(|c| {
+            c.downcast_ref::<ApiError>()
+                .and_then(ApiError::status)
+                .is_some_and(|s| matches!(s, 502..=504))
+        })
+}
+
+/// How many failed jobs the window lists (the count in `failed_jobs` is complete).
+const FAILED_SHOWN: i64 = 50;
+
+/// The failed jobs the user can act on, newest first: where the item is and why it failed.
+fn failed_items(ctx: &Ctx) -> Vec<FailedItem> {
+    let jobs = ctx.store.dead_jobs(FAILED_SHOWN).unwrap_or_default();
+    let mut projects: HashMap<Pid, Option<Project>> = HashMap::new();
+    jobs.into_iter()
+        .filter_map(|j| {
+            let p = projects
+                .entry(j.pid)
+                .or_insert_with(|| ctx.store.project(j.pid).ok().flatten())
+                .clone()?;
+            let item = j
+                .item
+                .as_deref()
+                .and_then(|id| ctx.store.item(p.pid, id).ok().flatten());
+            let path = j.item.as_deref().and_then(|id| item_path(ctx, &p, id));
+            let name = item
+                .as_ref()
+                .map(|it| it.name.clone())
+                .or_else(|| {
+                    path.as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| j.kind.clone());
+            Some(FailedItem {
+                job_id: j.id,
+                project_id: p.project_id.clone(),
+                project: p.name.clone(),
+                name,
+                path: path.map(|p| p.display().to_string()),
+                folder: item.is_some_and(|it| it.kind.is_dir()),
+                kind: j.kind,
+                error: j.error.unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// The wait after the `n`th failed poll in a row. A server error (a 502 that lasts a day) waits
@@ -11535,6 +11621,24 @@ pub(crate) mod tests {
         handle_delete(&f.ctx, &req);
         assert_eq!(f.ctx.store.held_deletes().unwrap(), vec![(f.p.pid, 61)]);
         assert!(f.ctx.store.release_deletes(f.p.pid).unwrap() == 1);
+    }
+
+    #[test]
+    fn a_sleeping_streambim_project_is_offline_not_broken() {
+        let status = |n: u16| {
+            anyhow::Error::new(ApiError::Status {
+                status: n,
+                body: "<html>".into(),
+            })
+            .context("lista")
+        };
+        assert!(server_asleep(Provider::StreamBim, &status(502)));
+        assert!(server_asleep(Provider::StreamBim, &status(503)));
+        assert!(!server_asleep(Provider::StreamBim, &status(500)));
+        assert!(
+            !server_asleep(Provider::Acc, &status(502)),
+            "only StreamBIM sleeps"
+        );
     }
 
     #[test]

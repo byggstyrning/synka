@@ -22,6 +22,20 @@ public sealed record TransferInfo(string? Name, string? Project, string? Directi
 public sealed record HeldDeleteInfo(string? ProjectId, string? Project, long Count, List<string>? Linked = null);
 
 /// <summary>
+/// One failed job the user can act on (docs\IPC.md, `status.failed`): retry it alone, show it in
+/// Explorer, or rebuild its folder from the cloud. <c>Path</c> is null when the item is gone.
+/// </summary>
+public sealed record FailedItemInfo(
+    long JobId,
+    string? ProjectId,
+    string? Project,
+    string? Name,
+    string? Path,
+    bool Folder,
+    string? Kind,
+    string? Error);
+
+/// <summary>
 /// One document provider's account (docs\IPC.md, `status.accounts`). Provider is
 /// `acc`, `streambim` or `interaxo`. Configured is false when the provider cannot
 /// sign in yet (no client id). Host is the StreamBIM server's host (a region's
@@ -60,7 +74,9 @@ public sealed record StatusInfo(
     long? LocalBytes,
     string? EngineVersion,
     List<HeldDeleteInfo>? HeldDeletes,
-    IReadOnlyList<AccountInfo>? Accounts = null);
+    IReadOnlyList<AccountInfo>? Accounts = null,
+    List<FailedItemInfo>? Failed = null,
+    List<string>? OfflineProjects = null);
 
 /// <summary>One project in the hub tree.</summary>
 public sealed record ProjectInfo(string Id, string Name, bool Subscribed, string? LocalPath);
@@ -159,6 +175,7 @@ public sealed record Ack(long? Id, bool Ok, string? Error)
 [JsonSerializable(typeof(UserInfo))]
 [JsonSerializable(typeof(TransferInfo))]
 [JsonSerializable(typeof(HeldDeleteInfo))]
+[JsonSerializable(typeof(FailedItemInfo))]
 [JsonSerializable(typeof(StatusInfo))]
 [JsonSerializable(typeof(ProjectInfo))]
 [JsonSerializable(typeof(HubInfo))]

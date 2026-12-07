@@ -419,9 +419,7 @@ async fn sync_now_and_the_hourly_safety_net_walk_every_folder() {
     assert_eq!(sb.poll().await.1, "since");
 
     // Time alone never walks in full again: a day later it is still a `since` poll.
-    let day_ago = Instant::now()
-        .checked_sub(Duration::from_secs(24 * 60 * 60))
-        .unwrap();
+    let day_ago = long_ago();
     sb.engine.st().hot.walked_all(sb.pid, day_ago);
     assert_eq!(sb.poll().await.1, "since");
 }
@@ -436,4 +434,14 @@ fn a_since_cursor_is_read_only_from_its_own_kind() {
     assert_eq!(since_cursor("eyJmZWVkIjoxfQ"), None, "an ACC feed cursor");
     assert_eq!(since_cursor("sb:"), None);
     assert_eq!(since_cursor("sb:0"), None);
+}
+
+/// The latest of a day, two hours or an hour ago that this machine's clock can express (an
+/// `Instant` cannot go back past boot): a walk that long ago, for "time alone never walks".
+fn long_ago() -> Instant {
+    let now = Instant::now();
+    [24 * 60 * 60, 2 * 60 * 60, 61 * 60]
+        .into_iter()
+        .find_map(|s| now.checked_sub(Duration::from_secs(s)))
+        .unwrap_or(now)
 }

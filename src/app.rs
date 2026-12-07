@@ -162,6 +162,11 @@ pub struct Status {
     pub sync_root: String,
     /// Large delete bursts waiting for the user, per project.
     pub held_deletes: Vec<HeldDeletes>,
+    /// Failed jobs the user can act on, newest first (at most FAILED_SHOWN).
+    pub failed: Vec<FailedItem>,
+    /// Projects whose server is not running (StreamBIM answers 502 until the project is
+    /// started): offline, not an error. Names, sorted.
+    pub offline_projects: Vec<String>,
     /// File data on disk across projects (populated folders only). None until first counted.
     pub local_bytes: Option<u64>,
     pub engine_version: String,
@@ -256,6 +261,22 @@ pub struct HeldDeletes {
     pub count: i64,
     /// StreamBIM model and floor plan layers among the held deletes, by name.
     pub linked: Vec<String>,
+}
+
+/// One failed job as the window lists it: what, where, why, and the job to retry.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FailedItem {
+    pub job_id: i64,
+    pub project_id: String,
+    pub project: String,
+    /// The file or folder name, or the job kind when the item is gone.
+    pub name: String,
+    /// Absolute local path, when the item still has one.
+    pub path: Option<String>,
+    /// Whether `path` is a folder.
+    pub folder: bool,
+    pub kind: String,
+    pub error: String,
 }
 
 /// One active download or upload. `direction` is "down" or "up"; sizes in bytes.
@@ -441,6 +462,10 @@ pub enum TrayCmd {
     InstallUpdate,
     /// Revive failed (dead) outbox jobs.
     RetryFailed,
+    /// Revive one failed outbox job.
+    RetryJob {
+        job_id: i64,
+    },
     /// Zip logs + a sanitized state summary to the Desktop for support.
     ExportDiagnostics,
     /// Rebuild a project (or one folder in it, `path`) from ACC; unsynced local changes are

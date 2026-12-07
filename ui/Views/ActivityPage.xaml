@@ -12,6 +12,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -70,7 +71,70 @@
                     Click="OnRetryFailed" />
         </Grid>
 
-        <Grid Grid.Row="2">
+        <!-- What has failed right now, with what the user can do about each item. Hidden when
+             nothing has failed. The history below keeps the error events. -->
+        <StackPanel x:Name="FailedPanel"
+                    Grid.Row="2"
+                    Spacing="6"
+                    Visibility="Collapsed">
+            <TextBlock Text="{loc:T Sv='Behöver åtgärd', En='Needs action'}"
+                       Style="{StaticResource BodyStrongTextBlockStyle}" />
+            <ListView x:Name="FailedList"
+                      SelectionMode="None"
+                      IsItemClickEnabled="False"
+                      MaxHeight="320"
+                      AutomationProperties.Name="{loc:T Sv='Misslyckade ändringar', En='Failed changes'}"
+                      ScrollViewer.HorizontalScrollMode="Disabled"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="local:FailedRow">
+                        <Grid Padding="0,8" ColumnSpacing="14" RowSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <FontIcon Glyph="&#xE783;"
+                                      FontSize="18"
+                                      VerticalAlignment="Top"
+                                      Margin="0,2,0,0"
+                                      Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                            <StackPanel Grid.Column="1" Spacing="2"
+                                        ToolTipService.ToolTip="{x:Bind ToolTip}">
+                                <TextBlock Text="{x:Bind Name}"
+                                           Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Subtitle}"
+                                           FontSize="12"
+                                           TextWrapping="Wrap"
+                                           MaxLines="2"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1"
+                                        Orientation="Horizontal"
+                                        Spacing="8">
+                                <Button Content="{loc:T Sv='Försök igen', En='Retry'}"
+                                        AutomationProperties.Name="{x:Bind RetryLabel}"
+                                        Click="OnRetryOne" />
+                                <Button Content="{loc:T Sv='Visa i Utforskaren', En='Show in Explorer'}"
+                                        Visibility="{x:Bind PathVisibility}"
+                                        AutomationProperties.Name="{x:Bind ShowLabel}"
+                                        Click="OnShowOne" />
+                                <Button Content="{loc:T Sv='Ersätt med molnversionen', En='Replace with the cloud version'}"
+                                        Visibility="{x:Bind PathVisibility}"
+                                        AutomationProperties.Name="{x:Bind ReplaceLabel}"
+                                        Click="OnReplaceOne" />
+                            </StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </StackPanel>
+
+        <Grid Grid.Row="3">
             <ListView x:Name="EventList"
                       SelectionMode="None"
                       IsItemClickEnabled="False"

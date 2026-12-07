@@ -89,9 +89,42 @@ public sealed class ActivityRow : INotifyPropertyChanged
         string.Join(separator, parts.Where(part => !string.IsNullOrWhiteSpace(part)));
 }
 
+/// <summary>One failed job in the "Behöver åtgärd" list, with what the user can do about it.</summary>
+public sealed class FailedRow
+{
+    public FailedRow(FailedItemInfo item) => Item = item;
+
+    public FailedItemInfo Item { get; }
+
+    public string Name => string.IsNullOrWhiteSpace(Item.Name) ? Lang.T("Ändring", "Change") : Item.Name!;
+
+    public string Subtitle => string.Join(" · ", new[] { Item.Project, ErrorDisplay.FriendlyDetail(Item.Error) }
+        .Where(part => !string.IsNullOrWhiteSpace(part)));
+
+    public string ToolTip => string.Join("\n", new[] { Name, Item.Project, Item.Path, ErrorDisplay.FailureDetail(Item.Error) }
+        .Where(part => !string.IsNullOrWhiteSpace(part)));
+
+    public Visibility PathVisibility => string.IsNullOrEmpty(Item.Path) ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The folder a replace rebuilds and Explorer opens: the item itself, or its parent.</summary>
+    public string? Folder => string.IsNullOrEmpty(Item.Path)
+        ? null
+        : Item.Folder ? Item.Path : System.IO.Path.GetDirectoryName(Item.Path);
+
+    public string RetryLabel => Lang.T($"Försök igen med {Name}", $"Retry {Name}");
+
+    public string ShowLabel => Lang.T($"Visa {Name} i Utforskaren", $"Show {Name} in Explorer");
+
+    public string ReplaceLabel => Lang.T($"Ersätt {Name} med molnversionen", $"Replace {Name} with the cloud version");
+
+    public override string ToString() => string.Join(", ", Name, Subtitle);
+}
+
 public sealed partial class ActivityPage : Page
 {
     private readonly ObservableCollection<ActivityRow> _view = new();
+    private readonly ObservableCollection<FailedRow> _failed = new();
+    private Dictionary<long, FailedRow> _failedRows = new();
 
     // Rows by item INSTANCE, so a row keeps its identity (and its time text) while
     // the list is updated, and the ListView keeps its scroll position. By value
@@ -108,6 +141,7 @@ public sealed partial class ActivityPage : Page
     {
         InitializeComponent();
         EventList.ItemsSource = _view;
+        FailedList.ItemsSource = _failed;
     }
 
     private static EngineClient Engine => EngineClient.Instance;
@@ -290,6 +324,7 @@ public sealed partial class ActivityPage : Page
     private void ShowQueue()
     {
         var status = Engine.Status;
+        ShowFailed(Engine.IsConnected ? status?.Failed : null);
         if (!Engine.IsConnected || status is null)
         {
             QueueText.Text = string.Empty;
@@ -313,6 +348,114 @@ public sealed partial class ActivityPage : Page
         }
 
         QueueText.Text = string.Join(" · ", parts);
+    }
+
+    /// <summary>The failed jobs, as the engine lists them now. A row keeps its identity by job.</summary>
+    private void ShowFailed(List<FailedItemInfo>? items)
+    {
+        var next = new Dictionary<long, FailedRow>();
+        var desired = new List<FailedRow>();
+        foreach (var item in items ?? new List<FailedItemInfo>())
+        {
+            if (next.ContainsKey(item.JobId))
+            {
+                continue;
+            }
+            var row = _failedRows.TryGetValue(item.JobId, out var old) && old.Item == item ? old : new FailedRow(item);
+            next[item.JobId] = row;
+            desired.Add(row);
+        }
+        _failedRows = next;
+        ListSync.Apply(_failed, desired);
+        FailedPanel.Visibility = _failed.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static FailedRow? RowOf(object sender) => (sender as FrameworkElement)?.DataContext as FailedRow;
+
+    private async void OnRetryOne(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is not { } row)
+        {
+            return;
+        }
+        var ack = await Engine.RetryJobAsync(row.Item.JobId);
+        if (!ack.Ok)
+        {
+            MainWindow.Instance?.ShowMessage(
+                Lang.T("Det gick inte att försöka igen", "The retry could not be started"),
+                ErrorDisplay.FriendlyDetail(ack.Error),
+                InfoBarSeverity.Error);
+        }
+    }
+
+    private async void OnShowOne(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender)?.Folder is not { } folder)
+        {
+            return;
+        }
+        var ack = await Engine.OpenFolderAsync(folder);
+        if (!ack.Ok)
+        {
+            MainWindow.Instance?.ShowMessage(
+                Lang.T("Mappen gick inte att öppna", "The folder could not be opened"),
+                ErrorDisplay.FriendlyDetail(ack.Error),
+                InfoBarSeverity.Warning);
+        }
+    }
+
+    /// <summary>
+    /// Throws away what is local and takes the cloud's version: the engine rebuilds the item's
+    /// folder from the cloud, after saving every unsynced file in it to "Synka - återställda filer".
+    /// </summary>
+    private async void OnReplaceOne(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is not { Folder: { } folder } row || XamlRoot is not { } root)
+        {
+            return;
+        }
+        var folderName = System.IO.Path.GetFileName(folder.TrimEnd('\\'));
+        var body = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Text = Lang.T(
+                $"Synka hämtar mappen {folderName} i {row.Item.Project} på nytt från molnet, så att {row.Name} blir molnets version.\n\n"
+                + "Lokala ändringar i mappen som inte är synkade sparas först i mappen Synka - återställda filer i din användarmapp. Inget tas bort i molnet.",
+                $"Synka fetches the folder {folderName} in {row.Item.Project} again from the cloud, so {row.Name} becomes the cloud's version.\n\n"
+                + "Unsynced local changes in the folder are first saved in the folder Synka - återställda filer in your user folder. Nothing is deleted in the cloud."),
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            // The dialog hangs in the popup root and does not inherit the theme choice.
+            RequestedTheme = MainWindow.CurrentTheme,
+            Title = Lang.T("Ersätt med molnversionen?", "Replace with the cloud version?"),
+            Content = body,
+            PrimaryButtonText = Lang.T("Ersätt", "Replace"),
+            CloseButtonText = Lang.T("Avbryt", "Cancel"),
+            // Enter must not throw away local changes by accident.
+            DefaultButton = ContentDialogButton.Close,
+        };
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            // Another dialog is open, or the window is closing. Nothing was asked, nothing is done.
+            return;
+        }
+        var ack = await Engine.ResetFolderAsync(folder);
+        if (!ack.Ok)
+        {
+            MainWindow.Instance?.ShowMessage(
+                Lang.T("Det gick inte att ersätta med molnversionen", "Could not replace with the cloud version"),
+                ErrorDisplay.FriendlyDetail(ack.Error),
+                InfoBarSeverity.Error);
+        }
     }
 
     private void Rebuild()

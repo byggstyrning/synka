@@ -477,7 +477,7 @@ async fn sync_now_lists_every_folder_and_time_alone_does_not() {
     assert_eq!(kind, "rollup");
 
     // A day after the last full walk it is still a rollup poll.
-    let day_ago = Instant::now() - Duration::from_secs(24 * 60 * 60);
+    let day_ago = long_ago();
     acc.engine.st().hot.walked_all(acc.pid, day_ago);
     let (_, kind, _) = acc.poll().await;
     assert_eq!(kind, "rollup");
@@ -555,4 +555,14 @@ async fn sync_now_after_a_restart_still_walks_in_full() {
     let acc = Acc { engine, ..acc };
     let (_, kind, _) = acc.poll().await;
     assert_eq!(kind, "full", "the DB's walk does not override Sync now");
+}
+
+/// The latest of a day, two hours or an hour ago that this machine's clock can express (an
+/// `Instant` cannot go back past boot): a walk that long ago, for "time alone never walks".
+fn long_ago() -> Instant {
+    let now = Instant::now();
+    [24 * 60 * 60, 2 * 60 * 60, 61 * 60]
+        .into_iter()
+        .find_map(|s| now.checked_sub(Duration::from_secs(s)))
+        .unwrap_or(now)
 }

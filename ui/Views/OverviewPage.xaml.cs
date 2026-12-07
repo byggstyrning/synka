@@ -282,7 +282,34 @@ public sealed partial class OverviewPage : Page
     /// How often the engine looks for changes in the cloud, so a quiet hero does not read as
     /// "nothing will happen": the engine's QUIET_POLL (15 min) and its backoff after a failed check.
     /// </summary>
-    private static string? PaceLine(StatusInfo? status) => status?.State switch
+    private static string? PaceLine(StatusInfo? status)
+    {
+        var pace = BasePaceLine(status);
+        var asleep = AsleepLine(status);
+        return asleep is null ? pace : pace is null ? asleep : asleep + "\n" + pace;
+    }
+
+    /// <summary>
+    /// StreamBIM puts an unused project to sleep; its server answers again once someone opens
+    /// the project in StreamBIM. That is offline, not an error (`status.offline_projects`).
+    /// </summary>
+    private static string? AsleepLine(StatusInfo? status)
+    {
+        if (status?.OfflineProjects is not { Count: > 0 } names)
+        {
+            return null;
+        }
+        var list = string.Join(", ", names);
+        return names.Count == 1
+            ? Lang.T(
+                $"{list} är offline i StreamBIM. Synka försöker igen, upp till en gång i timmen. Öppna projektet i StreamBIM så startar det.",
+                $"{list} is offline in StreamBIM. Synka tries again, up to once an hour. Open the project in StreamBIM to start it.")
+            : Lang.T(
+                $"{list} är offline i StreamBIM. Synka försöker igen, upp till en gång i timmen. Öppna projekten i StreamBIM så startar de.",
+                $"{list} are offline in StreamBIM. Synka tries again, up to once an hour. Open the projects in StreamBIM to start them.");
+    }
+
+    private static string? BasePaceLine(StatusInfo? status) => status?.State switch
     {
         "synced" => Lang.T(
             "Synka letar efter ändringar i molnet var 15:e minut, oftare i ett projekt du arbetar i. Klicka på Synka nu för att hämta direkt.",

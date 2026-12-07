@@ -109,6 +109,9 @@ pub enum Command {
     CheckUpdates,
     InstallUpdate,
     RetryFailed,
+    RetryJob {
+        job_id: i64,
+    },
     ClearActivity,
     ExportDiagnostics,
     Reset {
@@ -402,6 +405,8 @@ fn status_json(s: &Status) -> Value {
         "transfers": s.transfers,
         "sync_root": s.sync_root,
         "held_deletes": s.held_deletes,
+        "failed": s.failed,
+        "offline_projects": s.offline_projects,
         "local_bytes": s.local_bytes,
         "engine_version": s.engine_version,
         "accounts": s.accounts.iter().map(account_json).collect::<Vec<Value>>(),
@@ -904,6 +909,7 @@ fn dispatch(
         Command::CheckUpdates => TrayCmd::CheckUpdates,
         Command::InstallUpdate => TrayCmd::InstallUpdate,
         Command::RetryFailed => TrayCmd::RetryFailed,
+        Command::RetryJob { job_id } => TrayCmd::RetryJob { job_id },
         Command::ClearActivity => {
             hub.clear_activity();
             return Ok(Vec::new());
@@ -945,7 +951,7 @@ mod resilience_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Severity, Transfer};
+    use crate::app::{FailedItem, Severity, Transfer};
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::ClientOptions;
@@ -1037,6 +1043,10 @@ mod tests {
             }
         );
         assert_eq!(parse(r#"{"cmd":"retry_failed"}"#), Command::RetryFailed);
+        assert_eq!(
+            parse(r#"{"cmd":"retry_job","job_id":42}"#),
+            Command::RetryJob { job_id: 42 }
+        );
         assert_eq!(parse(r#"{"cmd":"clear_activity"}"#), Command::ClearActivity);
         assert_eq!(
             parse(r#"{"cmd":"export_diagnostics"}"#),
@@ -1490,6 +1500,17 @@ mod tests {
             }],
             sync_root: r"C:\Synka".into(),
             held_deletes: vec![],
+            failed: vec![FailedItem {
+                job_id: 7,
+                project_id: "p1".into(),
+                project: "Projekt 1".into(),
+                name: "a.xlsm".into(),
+                path: Some(r"C:\Synka\a.xlsm".into()),
+                folder: false,
+                kind: "upload".into(),
+                error: "fel".into(),
+            }],
+            offline_projects: vec!["Publika".into()],
             local_bytes: None,
             engine_version: "0.1.0".into(),
             accounts: vec![AccountStatus {
@@ -1528,6 +1549,9 @@ mod tests {
         assert!(v["local_bytes"].is_null());
         assert_eq!(v["engine_version"], "0.1.0");
         assert!(v["user"].get("user_id").is_none());
+        assert_eq!(v["failed"][0]["job_id"], 7);
+        assert_eq!(v["failed"][0]["folder"], false);
+        assert_eq!(v["offline_projects"], json!(["Publika"]));
     }
 
     #[test]
