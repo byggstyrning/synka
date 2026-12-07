@@ -160,9 +160,10 @@ pub(super) fn set_aside(ctx: &Ctx, to: &Path) -> Result<Moved> {
     }
     let mut guard = reset::Guard::new(Vec::new(), pids);
     let mut asides: Vec<(PathBuf, PathBuf, String, u32)> = Vec::new();
+    // The service folders (each holds its hubs and their projects) are what moves aside.
     let mut hubs: Vec<String> = projects
         .iter()
-        .map(|p| sanitize_name(&p.hub_name))
+        .map(|p| service_dir_name(p.provider).to_string())
         .collect();
     hubs.sort();
     hubs.dedup_by(|a, b| naming::same_name(a, b));
@@ -190,7 +191,7 @@ pub(super) fn set_aside(ctx: &Ctx, to: &Path) -> Result<Moved> {
                 }
                 let open: Vec<String> = projects
                     .iter()
-                    .filter(|p| naming::same_name(&sanitize_name(&p.hub_name), &hub))
+                    .filter(|p| naming::same_name(service_dir_name(p.provider), &hub))
                     .flat_map(|p| reset::open_files(ctx, p, &project_dir(&root, p), None, 5))
                     .take(5)
                     .collect();

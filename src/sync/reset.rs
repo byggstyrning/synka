@@ -408,14 +408,14 @@ fn target(
         return Ok((root_dir.to_path_buf(), None));
     };
     let comps = rel_components(&ctx.paths.sync_root, path)
-        .filter(|c| c.len() >= 2 && project_matches(p, &c[0], &c[1]))
+        .filter(|c| project_matches(p, c))
         .ok_or_else(|| anyhow!("{} ligger inte i projektet {}", path.display(), p.name))?;
-    if comps.len() == 2 {
+    if comps.len() == PROJECT_DEPTH {
         return Ok((root_dir.to_path_buf(), None));
     }
     let mut parent = p.root_id().to_string();
     let mut row = None;
-    for c in &comps[2..] {
+    for c in &comps[PROJECT_DEPTH..] {
         let it = find_child_local(ctx, p.pid, &parent, c)
             .filter(|it| it.kind.is_dir())
             .ok_or_else(|| anyhow!("okänd mapp: {c}"))?;
@@ -783,51 +783,49 @@ pub(super) fn write_readme(dest: &Path, intro: &str, files: &[String]) {
 /// Set-aside copies left by an interrupted reset (populated folders and hub level only).
 pub(super) fn leftovers(ctx: &Ctx) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&ctx.paths.sync_root)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.path())
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.extend(scan_populated(ctx).into_iter().filter(|p| {
+    // Set-asides live next to the folder they replaced: at the root, or beside a
+    // service, hub or project folder. Walk the levels above the projects.
+    let is_aside = |p: &Path| {
         p.file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with(ASIDE_PREFIX))
-    }));
-    for d in dirs {
-        let candidates: Vec<PathBuf> = if d
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(ASIDE_PREFIX))
-        {
-            vec![d]
-        } else {
-            // Hub level: project set-asides live next to the project folders.
-            std::fs::read_dir(&d)
-                .map(|rd| {
-                    rd.flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.file_name()
-                                .is_some_and(|n| n.to_string_lossy().starts_with(ASIDE_PREFIX))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        for c in candidates {
-            let n = c
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            // ".synka-reset-YYYYMMDD-HHMMSS-<name>"
-            let name = n
-                .strip_prefix(ASIDE_PREFIX)
-                .and_then(|r| r.splitn(3, '-').nth(2))
-                .unwrap_or("återställning")
-                .to_string();
-            out.push((c, name));
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut level = vec![ctx.paths.sync_root.clone()];
+    for _ in 0..super::PROJECT_DEPTH {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let path = e.path();
+                if is_aside(&path) {
+                    found.push(path);
+                } else {
+                    next.push(path);
+                }
+            }
         }
+        level = next;
+    }
+    found.extend(scan_populated(ctx).into_iter().filter(|p| is_aside(p)));
+    found.sort();
+    found.dedup();
+    for c in found {
+        let n = c
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // ".synka-reset-YYYYMMDD-HHMMSS-<name>"
+        let name = n
+            .strip_prefix(ASIDE_PREFIX)
+            .and_then(|r| r.splitn(3, '-').nth(2))
+            .unwrap_or("återställning")
+            .to_string();
+        out.push((c, name));
     }
     out
 }

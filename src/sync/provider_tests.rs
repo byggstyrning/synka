@@ -59,11 +59,25 @@ fn other_provider_project(f: &Fixture, provider: Provider) -> Project {
 }
 
 /// The fixture's project becomes an Interaxo project in the store.
-fn make_interaxo(f: &Fixture) {
+fn make_interaxo(f: &mut Fixture) {
     let mut p = f.p.clone();
     p.provider = Provider::Interaxo;
     p.meta = None;
     f.ctx.store.upsert_project(&p).unwrap();
+    move_to_service(f, p);
+}
+
+/// Moves the fixture's project folder to where its new provider keeps it
+/// (`Interaxo\<community>\<project>` instead of `Forma\<hub>\<project>`).
+fn move_to_service(f: &mut Fixture, p: Project) {
+    let to = project_dir(&f.ctx.paths.sync_root, &p);
+    if to != f.pdir {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(&f.pdir, &to).unwrap();
+        f.dir = to.join(f.dir.file_name().unwrap());
+        f.pdir = to;
+    }
+    f.p = p;
 }
 
 /// Makes Interaxo look signed in, the way `client_override_signed_in` does for ACC.
@@ -477,8 +491,8 @@ async fn a_signed_out_providers_project_is_not_polled_and_its_jobs_wait_without_
 
 #[test]
 fn a_folder_made_here_in_an_interaxo_project_stays_local() {
-    let f = fixture("interaxo-folder");
-    make_interaxo(&f);
+    let mut f = fixture("interaxo-folder");
+    make_interaxo(&mut f);
     let folder = f.dir.join("Nytt");
     std::fs::create_dir_all(&folder).unwrap();
     let _ = process_local(&f.ctx, vec![folder.clone()]);
@@ -500,8 +514,8 @@ fn a_folder_made_here_in_an_interaxo_project_stays_local() {
 
 #[test]
 fn a_rename_the_provider_refuses_keeps_the_local_name_and_queues_nothing_more() {
-    let f = fixture("interaxo-rename");
-    make_interaxo(&f);
+    let mut f = fixture("interaxo-rename");
+    make_interaxo(&mut f);
     f.ctx
         .store
         .upsert_item(&row(&f.p, "I1", Some("co.ROOT"), "a.txt", Kind::File))
@@ -618,8 +632,8 @@ fn a_rename_the_provider_refuses_keeps_the_local_name_and_queues_nothing_more() 
 
 #[test]
 fn a_refused_rename_or_move_gives_way_to_a_remote_delete() {
-    let f = fixture("interaxo-refused-then-deleted");
-    make_interaxo(&f);
+    let mut f = fixture("interaxo-refused-then-deleted");
+    make_interaxo(&mut f);
     for it in [
         row(&f.p, "fa", Some("co.ROOT"), "Ritningar", Kind::Folder),
         row(&f.p, "fb", Some("co.ROOT"), "Arkiv", Kind::Folder),
@@ -745,7 +759,7 @@ fn interaxo_loopback(f: &mut Fixture, origin: &str) {
         .to_string(),
     );
     f.ctx.store.upsert_project(&p).unwrap();
-    f.p = p;
+    move_to_service(f, p);
     interaxo_signed_in(f);
     let ctx = Arc::get_mut(&mut f.ctx).unwrap();
     ctx.interaxo_api = crate::http::Api::for_test(origin, std::time::Duration::from_secs(5));
@@ -855,8 +869,8 @@ async fn a_resumed_non_acc_version_intent_never_counts_as_committed() {
 
 #[test]
 fn a_same_name_file_listed_while_our_upload_runs_is_not_a_conflict() {
-    let f = fixture("interaxo-own-create");
-    make_interaxo(&f);
+    let mut f = fixture("interaxo-own-create");
+    make_interaxo(&mut f);
     let mut local = row(&f.p, "local-1", Some("co.ROOT"), "ritning.pdf", Kind::File);
     local.remote_version = None;
     local.base_version = None;
@@ -999,7 +1013,7 @@ fn the_engine_is_offline_only_when_every_signed_in_provider_is() {
 fn a_lock_held_by_the_users_own_interaxo_account_is_not_read_only() {
     let mut f = fixture("interaxo-lock-owner");
     interaxo_signed_in(&mut f);
-    make_interaxo(&f);
+    make_interaxo(&mut f);
     let p = f.ctx.store.project(f.p.pid).unwrap().unwrap();
     let me = me_for(&f.ctx, Provider::Interaxo);
     assert_eq!(me.as_deref(), Some("Testanvändare"));

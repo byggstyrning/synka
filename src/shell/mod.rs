@@ -157,7 +157,7 @@ fn same_name(name: &str, local: &str) -> bool {
 }
 
 /// The project and item (project root, folder or file) a path under the sync root refers to.
-/// Hub dirs and the root itself resolve to None. Reads the placeholder identity (metadata
+/// Service and hub dirs and the root itself resolve to None. Reads the placeholder identity (metadata
 /// only, never hydrates) and falls back to matching names level by level.
 pub fn resolve_path(ctx: &CtxRef, path: &Path) -> Option<(Project, Item)> {
     resolve_in(&ctx.store, &ctx.paths.sync_root, path)
@@ -165,16 +165,14 @@ pub fn resolve_path(ctx: &CtxRef, path: &Path) -> Option<(Project, Item)> {
 
 fn resolve_in(store: &Store, root: &Path, path: &Path) -> Option<(Project, Item)> {
     let comps = components_below(root, path)?;
-    if comps.len() < 2 {
+    if comps.len() < crate::sync::PROJECT_DEPTH {
         return None;
     }
     by_identity(store, path, &comps).or_else(|| by_name(store, &comps))
 }
 
 fn project_dir_matches(p: &Project, comps: &[String]) -> bool {
-    p.enabled
-        && comps.first().is_some_and(|h| same_name(&p.hub_name, h))
-        && comps.get(1).is_some_and(|n| same_name(&p.name, n))
+    p.enabled && crate::sync::project_matches(p, comps)
 }
 
 fn by_identity(store: &Store, path: &Path, comps: &[String]) -> Option<(Project, Item)> {
@@ -187,7 +185,7 @@ fn by_identity(store: &Store, path: &Path, comps: &[String]) -> Option<(Project,
     let it = store.item(pid, &id).ok()??;
     // A stale identity (renamed elsewhere, rekeyed) must not win over the name walk.
     let leaf_ok = match comps.len() {
-        2 => it.kind == Kind::ProjectRoot,
+        crate::sync::PROJECT_DEPTH => it.kind == Kind::ProjectRoot,
         _ => comps.last().is_some_and(|leaf| same_name(&it.name, leaf)),
     };
     (project_dir_matches(&p, comps) && leaf_ok && it.local_state != LocalState::Deleted)
@@ -201,7 +199,7 @@ fn by_name(store: &Store, comps: &[String]) -> Option<(Project, Item)> {
         .into_iter()
         .find(|p| project_dir_matches(p, comps))?;
     let mut cur = store.item(p.pid, p.root_id()).ok()??;
-    for c in comps.iter().skip(2) {
+    for c in comps.iter().skip(crate::sync::PROJECT_DEPTH) {
         if !cur.kind.is_dir() {
             return None;
         }
@@ -214,8 +212,8 @@ fn by_name(store: &Store, comps: &[String]) -> Option<(Project, Item)> {
     Some((p, cur))
 }
 
-/// Enabled projects at or below `path`: all for the sync root, the hub's for a hub dir, the
-/// one project for anything inside a project.
+/// Enabled projects at or below `path`: all for the sync root, the service's for a service dir,
+/// the hub's for a hub dir, the one project for anything inside a project.
 pub fn projects_at(ctx: &CtxRef, path: &Path) -> Vec<Project> {
     let Some(comps) = components_below(&ctx.paths.sync_root, path) else {
         return Vec::new();
@@ -228,8 +226,16 @@ fn projects_matching(projects: Vec<Project>, comps: &[String]) -> Vec<Project> {
         .into_iter()
         .filter(|p| {
             p.enabled
-                && comps.first().is_none_or(|h| same_name(&p.hub_name, h))
-                && comps.get(1).is_none_or(|n| same_name(&p.name, n))
+                && comps
+                    .first()
+                    .is_none_or(|s| same_name(crate::sync::service_dir_name(p.provider), s))
+                && comps.get(1).is_none_or(|h| {
+                    same_name(
+                        &crate::sync::hub_label(p.provider, &p.hub_id, &p.hub_name),
+                        h,
+                    )
+                })
+                && comps.get(2).is_none_or(|n| same_name(&p.name, n))
         })
         .collect()
 }
@@ -539,41 +545,42 @@ mod tests {
         let at =
             |rel: &str| resolve_in(&store, root, &root.join(rel)).map(|(p, it)| (p.pid, it.id));
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B"),
             Some((pid, PROJECT_ROOT_ID.into()))
         );
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B\project files"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\project files"),
             Some((pid, "co.root".into()))
         );
         assert_eq!(
-            at(r"byggstyrning ab\KÖPMANNEN_ A_B\Project Files\ritningar_"),
+            at(r"forma\byggstyrning ab\KÖPMANNEN_ A_B\Project Files\ritningar_"),
             Some((pid, "co.f".into()))
         );
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\plan.rvt"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\plan.rvt"),
             Some((pid, "lin1".into()))
         );
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\old.dwg"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\old.dwg"),
             None,
             "deleted rows are skipped"
         );
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\Plan.RVT\x"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\Plan.RVT\x"),
             None,
             "below a file"
         );
         assert_eq!(
-            at(r"Byggstyrning AB\Köpmannen_ A_B\Ritningar_"),
+            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Ritningar_"),
             None,
             "not directly in the project directory"
         );
-        assert_eq!(at(r"Byggstyrning AB\Köpmannen_ A_B\Saknas"), None);
-        assert_eq!(at(r"Byggstyrning AB"), None, "hub dir");
+        assert_eq!(at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Saknas"), None);
+        assert_eq!(at(r"Forma\Byggstyrning AB"), None, "hub dir");
+        assert_eq!(at("Forma"), None, "service dir");
         assert_eq!(at(""), None, "sync root");
         assert_eq!(
-            at(r"Byggstyrning AB\Annat"),
+            at(r"Forma\Byggstyrning AB\Annat"),
             None,
             "project root row missing"
         );
@@ -593,8 +600,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(pids(&[]), vec![pid, other]);
-        assert_eq!(pids(&["BYGGSTYRNING AB"]), vec![pid, other]);
-        assert_eq!(pids(&["Byggstyrning AB", "Annat", "x.dwg"]), vec![other]);
+        assert_eq!(pids(&["FORMA", "BYGGSTYRNING AB"]), vec![pid, other]);
+        assert_eq!(
+            pids(&["Forma", "Byggstyrning AB", "Annat", "x.dwg"]),
+            vec![other]
+        );
         assert_eq!(pids(&["Annan hub"]), Vec::<i64>::new());
         drop(store);
     }

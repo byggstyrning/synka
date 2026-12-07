@@ -77,10 +77,16 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
 
 1. **Own sync root**, never another product's. Id `synka!<b64(user id)>!<SID>!User`, path
    `%USERPROFILE%\Synka` (movable in Settings: a move is a full rebuild, `sync/relocate.rs`).
-   Layout `Synka\<Hub>\<Project>\<top folder>\…` as in ACC: the project folder is ours
-   (id `PROJECT_ROOT_ID`) and holds the project's top folders, "Project Files" or, for a user
-   with partial access, each highest folder they reach (`topFolders?projectFilesOnly=true`).
-   Both products can run side by side.
+   Layout `Synka\<service>\<hub>\<Project>\<top folder>\…`, one service folder per provider
+   so projects of different services never share a folder: `Forma\<ACC hub>`,
+   `StreamBIM\<server>` (Europe, Sweden, Australia, SPF, … or the custom host) and
+   `Interaxo\<community>` (`sync::PROJECT_DEPTH` = 3). Service and hub folders are local-only
+   `Kind::Hub` placeholders (a service folder's id is `service:<provider>`). The project folder
+   is ours (id `PROJECT_ROOT_ID`) and holds the project's top folders, "Project Files" or, for a
+   user with partial access, each highest folder they reach
+   (`topFolders?projectFilesOnly=true`). Both products can run side by side. A root from before
+   service folders (`Synka\<hub>\<project>`) is moved at start, before the root is connected,
+   with its contents as they are (`relayout_services`).
 2. **Auth: own APS public-client app** "Synka" (Desktop/Mobile/SPA type,
    Authorization Code + PKCE, no secret), callback `http://localhost:47863/`, scopes
    `data:read data:write data:create user-profile:read`. The APS app must be renamed "Synka"

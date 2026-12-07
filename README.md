@@ -2,7 +2,9 @@
 
 Synka syncs construction documents from **ACC Docs** (Autodesk Construction Cloud / Autodesk
 Forma), **StreamBIM** and **Interaxo** to an ordinary folder in Explorer
-(`%USERPROFILE%\Synka\<hub>\<project>\<top folder>`). For ACC the top folder is `Project Files`
+(`%USERPROFILE%\Synka\<service>\<hub>\<project>\<top folder>`, where the service folder is
+`Forma`, `StreamBIM` or `Interaxo`, and a StreamBIM project's hub folder is its server). For
+ACC the top folder is `Project Files`
 (a user who only reaches some folders sees each of them instead); StreamBIM projects and Interaxo
 rooms have one top folder, `Dokument`. Files download when you open them, and your saves go back
 as new versions. Synka can run alongside Autodesk Desktop Connector without touching it.

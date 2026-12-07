@@ -214,7 +214,8 @@ These pin down details the table above left open. The engine implements them as 
   in folders that have been opened (no file is opened to count it). It is recounted at most every
   2 minutes while a window is connected, on `hello`, and after `free_up_space`.
 - **`projects`.** Hubs and projects are sorted by name (case-insensitive). `local_path` is set only
-  for subscribed projects, and is `sync_root\<hub>\<project>` with the names sanitized the same
+  for subscribed projects, and is `sync_root\<service>\<hub>\<project>` (`Forma`, `StreamBIM` or `Interaxo`; the hub folder of a
+  StreamBIM project is its server, of an Interaxo room its community) with the names sanitized the same
   way as on disk.
 - **`update`.** Sent for every check, not only when an update exists: `available` false with
   `error` null means no update, `error` set means the check failed (or, with `available` true,

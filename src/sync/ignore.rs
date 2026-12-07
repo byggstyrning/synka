@@ -38,7 +38,7 @@ const IGNORED_EXTS: &[&str] = &[
 /// Whole names, matched case-insensitively.
 const IGNORED_NAMES: &[&str] = &["desktop.ini", "thumbs.db", ".ds_store"];
 /// Prefixes, matched case-insensitively ("atmp*" = Office/Autodesk temp files).
-const IGNORED_PREFIXES: &[&str] = &["~$", ".~lock.", "atmp", ".synka-reset-"];
+const IGNORED_PREFIXES: &[&str] = &["~$", ".~lock.", "atmp", ".synka-reset-", ".synka-relayout-"];
 /// Suffixes, matched case-insensitively (Revit central backup folders "x.rvt_backup").
 const IGNORED_SUFFIXES: &[&str] = &["_backup"];
 

@@ -15,8 +15,10 @@ the facts the code relies on are repeated in the provider sections below.
 
 ## Layout and ids
 
-The on-disk layout is unchanged: `<sync root>\<hub>\<project>\<top folder>\…`. A provider
-only decides what its hubs, projects and top folders are.
+The on-disk layout is `<sync root>\<service>\<hub>\<project>\<top folder>\…`. The service
+folder is `Forma` (ACC), `StreamBIM` or `Interaxo`. The hub folder is the ACC hub's name, the
+StreamBIM server (`Europe` for `app`, the region title, or the custom host) or the Interaxo
+community. A provider only decides what its hubs, projects and top folders are.
 
 - **Hub ids** are globally unique strings. ACC keeps its DM ids (`b.…`). Others are prefixed:
   `streambim:<account key>` and `interaxo:<community_id>`. The StreamBIM account key is the region

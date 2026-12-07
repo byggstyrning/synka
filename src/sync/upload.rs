@@ -621,22 +621,22 @@ fn locate(ctx: &CtxRef, path: &Path) -> anyhow::Result<Option<Located>> {
             path.display()
         )));
     }
-    // hub, project, then at least the item name
-    if comps.len() < 3 {
+    // service, hub, project, then at least the item name
+    if comps.len() <= sync::PROJECT_DEPTH {
         return Ok(None);
     }
     let Some(project) = ctx
         .store
         .projects()?
         .into_iter()
-        .find(|p| p.enabled && sync::project_matches(p, &comps[0], &comps[1]))
+        .find(|p| p.enabled && sync::project_matches(p, &comps))
     else {
         return Ok(None);
     };
     let pid = project.pid;
     let mut parent = project.root_id().to_string();
     let last = comps.len() - 1;
-    for dir in &comps[2..last] {
+    for dir in &comps[sync::PROJECT_DEPTH..last] {
         match sync::find_child_local(ctx, pid, &parent, dir) {
             Some(it) if it.kind.is_dir() => parent = it.id,
             _ => return Err(anyhow!("parent folder \"{dir}\" is not synced yet")),

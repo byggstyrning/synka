@@ -159,6 +159,15 @@ pub fn hub_for_account(account: &StreamBimAccount) -> HubInfo {
     }
 }
 
+/// The server's folder name in the StreamBIM service folder: the region's title ("Europe" for
+/// `app`, "Sweden", "Australia", "SPF", …) or, for another key, the key itself (a custom host).
+pub fn server_name(key: &str) -> String {
+    fallback_regions()
+        .into_iter()
+        .find(|r| r.subdomain == key)
+        .map_or_else(|| key.to_string(), |r| r.title)
+}
+
 /// The hub name of an account key (docs/PROVIDERS.md): "StreamBIM" for `app`, "StreamBIM <title>"
 /// for a region in `fallback_regions`, "StreamBIM <key>" for another region, and
 /// "StreamBIM (<host>)" for a custom address.

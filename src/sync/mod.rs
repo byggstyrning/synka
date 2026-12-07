@@ -578,6 +578,11 @@ impl Engine {
         }
         let uid = self.sync_root_uid()?;
         let root = self.ctx.paths.sync_root.clone();
+        // Before the connection: once connected, renames of hub folders are refused.
+        let ctx = self.ctx.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || relayout_services(&ctx)).await {
+            warn!("flytten till tjänstemappar avbröts: {e}");
+        }
         let tx = live.cf_tx.clone();
         let root2 = root.clone();
         let conn = tokio::task::spawn_blocking(move || -> Result<cf::Connection> {
@@ -2307,13 +2312,13 @@ impl Engine {
             });
         }
         if req.identity.is_empty() {
-            // The sync root itself: one directory per hub that has an enabled project.
+            // The sync root itself: one directory per service that has an enabled project.
             let specs = db(&self.ctx, move |s| -> Result<Vec<PlaceholderSpec>> {
                 let mut seen = HashSet::new();
                 let mut v = Vec::new();
                 for p in s.projects()? {
-                    if p.enabled && seen.insert(p.hub_id.clone()) {
-                        v.push(hub_dir_spec(&p));
+                    if p.enabled && seen.insert(p.provider) {
+                        v.push(service_dir_spec(p.provider));
                     }
                 }
                 Ok(v)
@@ -2328,12 +2333,25 @@ impl Engine {
         let (kind, pid, id) =
             ph::decode_identity(&req.identity).ok_or_else(|| anyhow!("okänd identitet"))?;
         if kind == Kind::Hub {
+            // A service folder lists its hubs, a hub folder its projects.
             let hub_id = id.clone();
             let specs = db(&self.ctx, move |s| -> Result<Vec<PlaceholderSpec>> {
+                let service = service_of_id(&hub_id);
+                let mut seen = HashSet::new();
                 let mut v = Vec::new();
                 for p in s.projects()? {
-                    if p.enabled && p.hub_id == hub_id {
-                        v.push(project_dir_spec(&p));
+                    if !p.enabled {
+                        continue;
+                    }
+                    match service {
+                        Some(provider) if p.provider == provider => {
+                            if seen.insert(p.hub_id.clone()) {
+                                v.push(hub_dir_spec(&p));
+                            }
+                        }
+                        Some(_) => {}
+                        None if p.hub_id == hub_id => v.push(project_dir_spec(&p)),
+                        None => {}
                     }
                 }
                 Ok(v)
@@ -3693,9 +3711,9 @@ impl Engine {
                 let (ctx, path) = (self.ctx.clone(), path.clone());
                 db(&self.ctx, move |s| {
                     let comps = rel_components(&ctx.paths.sync_root, &path).unwrap_or_default();
-                    Ok(s.projects()?.into_iter().find(|p| {
-                        p.enabled && comps.len() >= 2 && project_matches(p, &comps[0], &comps[1])
-                    }))
+                    Ok(s.projects()?
+                        .into_iter()
+                        .find(|p| p.enabled && project_matches(p, &comps)))
                 })
                 .await
                 .ok()
@@ -5374,9 +5392,9 @@ fn free_up_directory_identity_matches(
         return false;
     };
     let depth_matches = match kind {
-        Kind::Hub => parts.len() == 1,
-        Kind::ProjectRoot => parts.len() == 2,
-        Kind::Folder => parts.len() >= 3,
+        Kind::Hub => (1..PROJECT_DEPTH).contains(&parts.len()),
+        Kind::ProjectRoot => parts.len() == PROJECT_DEPTH,
+        Kind::Folder => parts.len() > PROJECT_DEPTH,
         Kind::File => false,
     };
     depth_matches
@@ -5798,13 +5816,81 @@ fn open_path(path: &Path) {
 
 // ---------------------------------------------------------------------- naming
 
-pub(crate) fn project_matches(p: &Project, hub_comp: &str, project_comp: &str) -> bool {
-    naming::matches_local(&p.hub_name, hub_comp) && naming::matches_local(&p.name, project_comp)
+// The sync root holds one folder per service, one per hub in it, then one per project:
+//
+//   <root>\Forma\<ACC hub>\<project>
+//   <root>\StreamBIM\<server>\<project>      (Europe, Sweden, Australia, SPF, … or the host)
+//   <root>\Interaxo\<community>\<project>
+//
+// so the services never share a folder name. A project's contents start PROJECT_DEPTH
+// components below the root. Service and hub folders are Kind::Hub placeholders: a service
+// folder has the id `service:<provider>`, a hub folder the hub id.
+
+/// Components below the sync root before a project's own contents: service, hub, project.
+pub(crate) const PROJECT_DEPTH: usize = 3;
+
+/// The service folder's name for a provider.
+pub(crate) fn service_dir_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Acc => "Forma",
+        Provider::StreamBim => "StreamBIM",
+        Provider::Interaxo => "Interaxo",
+    }
+}
+
+/// The Kind::Hub identity id of a provider's service folder.
+fn service_id(provider: Provider) -> String {
+    format!("service:{}", provider.as_str())
+}
+
+/// The provider whose service folder has this Kind::Hub id.
+fn service_of_id(id: &str) -> Option<Provider> {
+    id.strip_prefix("service:").and_then(Provider::parse)
+}
+
+/// The hub's folder name in its service folder, unsanitized: the ACC hub's name, the StreamBIM
+/// server's ("Europe", "Sweden", or a custom host), the Interaxo community's.
+pub(crate) fn hub_label(provider: Provider, hub_id: &str, hub_name: &str) -> String {
+    match provider {
+        Provider::Acc => hub_name.to_string(),
+        Provider::StreamBim => hub_id
+            .strip_prefix("streambim:")
+            .map(crate::api::streambim::server_name)
+            .unwrap_or_else(|| hub_name.to_string()),
+        Provider::Interaxo => hub_name
+            .strip_prefix("Interaxo – ")
+            .unwrap_or(hub_name)
+            .to_string(),
+    }
+}
+
+fn project_hub_label(p: &Project) -> String {
+    hub_label(p.provider, &p.hub_id, &p.hub_name)
+}
+
+/// `service` and `hub` (folder names as found on disk) are this project's service and hub folders.
+pub(crate) fn hub_matches(p: &Project, service: &str, hub: &str) -> bool {
+    naming::matches_local(service_dir_name(p.provider), service)
+        && naming::matches_local(&project_hub_label(p), hub)
+}
+
+/// `comps` (components below the sync root) lie in this project's folder or are it.
+pub(crate) fn project_matches(p: &Project, comps: &[String]) -> bool {
+    comps.len() >= PROJECT_DEPTH
+        && hub_matches(p, &comps[0], &comps[1])
+        && naming::matches_local(&p.name, &comps[2])
+}
+
+pub(crate) fn service_dir(root: &Path, provider: Provider) -> PathBuf {
+    root.join(service_dir_name(provider))
+}
+
+pub(crate) fn hub_dir(root: &Path, p: &Project) -> PathBuf {
+    service_dir(root, p.provider).join(sanitize_name(&project_hub_label(p)))
 }
 
 pub(crate) fn project_dir(root: &Path, p: &Project) -> PathBuf {
-    root.join(sanitize_name(&p.hub_name))
-        .join(sanitize_name(&p.name))
+    hub_dir(root, p).join(sanitize_name(&p.name))
 }
 
 /// Components of `path` below the sync root (case-insensitive prefix), or None if outside.
@@ -5898,11 +5984,27 @@ fn spec_for(it: &Item, me: Option<&str>) -> PlaceholderSpec {
     }
 }
 
+/// Local-only grouping directory for a service. In sync and fully populated by us (its children
+/// are the hubs with a subscribed project).
+fn service_dir_spec(provider: Provider) -> PlaceholderSpec {
+    PlaceholderSpec {
+        name: service_dir_name(provider).to_string(),
+        is_dir: true,
+        size: 0,
+        ctime_ms: now_ms(),
+        mtime_ms: now_ms(),
+        identity: ph::encode_identity(Kind::Hub, 0, &service_id(provider)),
+        in_sync: true,
+        on_demand: false,
+        read_only: false,
+    }
+}
+
 /// Local-only grouping directory for a hub. In sync (nothing to upload for it) and fully
 /// populated by us (its children are the subscribed projects).
 fn hub_dir_spec(p: &Project) -> PlaceholderSpec {
     PlaceholderSpec {
-        name: sanitize_name(&p.hub_name),
+        name: sanitize_name(&project_hub_label(p)),
         is_dir: true,
         size: 0,
         ctime_ms: now_ms(),
@@ -5990,19 +6092,19 @@ fn rebuild_reverted(ctx: &Ctx) -> Vec<(String, Result<reset::SetAside>)> {
         .collect()
 }
 
-/// No enabled project has `dir` as its hub folder (a folder in the sync root) or as its project
-/// folder (a folder in a hub folder).
+/// No enabled project has `dir` as its service folder (a folder in the sync root), its hub
+/// folder (in a service folder) or its project folder (in a hub folder).
 fn unowned(ctx: &Ctx, projects: &[Project], dir: &Path) -> bool {
     let Some(comps) = rel_components(&ctx.paths.sync_root, dir) else {
         return false;
     };
+    let enabled = || projects.iter().filter(|p| p.enabled);
     match comps.as_slice() {
-        [hub] => !projects
-            .iter()
-            .any(|p| p.enabled && naming::matches_local(&p.hub_name, hub)),
-        [hub, name] => !projects
-            .iter()
-            .any(|p| p.enabled && project_matches(p, hub, name)),
+        [service] => {
+            !enabled().any(|p| naming::matches_local(service_dir_name(p.provider), service))
+        }
+        [service, hub] => !enabled().any(|p| hub_matches(p, service, hub)),
+        [_, _, _] => !enabled().any(|p| project_matches(p, &comps)),
         _ => false,
     }
 }
@@ -6028,17 +6130,19 @@ fn orphan_dirs(ctx: &Ctx) -> Vec<PathBuf> {
     let Ok(projects) = ctx.store.projects() else {
         return Vec::new();
     };
+    // Service, hub and project folders: an unowned one goes whole, an owned one is looked into.
     let mut out = Vec::new();
-    for hub in subdirs(&ctx.paths.sync_root) {
-        if unowned(ctx, &projects, &hub) {
-            out.push(hub);
-        } else {
-            out.extend(
-                subdirs(&hub)
-                    .into_iter()
-                    .filter(|d| unowned(ctx, &projects, d)),
-            );
+    let mut level = subdirs(&ctx.paths.sync_root);
+    for depth in 1..=PROJECT_DEPTH {
+        let mut next = Vec::new();
+        for dir in level {
+            if unowned(ctx, &projects, &dir) {
+                out.push(dir);
+            } else if depth < PROJECT_DEPTH {
+                next.extend(subdirs(&dir));
+            }
         }
+        level = next;
     }
     out
 }
@@ -6080,14 +6184,103 @@ fn sweep_orphans(ctx: &Ctx) -> (Vec<String>, usize, Option<PathBuf>) {
     (names, saved, dest)
 }
 
-/// Removes the hub folder that held the set-aside copy `aside`, if it is now empty. Never the
-/// sync root itself (a whole hub folder is set aside directly in it).
+/// The name a service folder is built under while the hub folder that has its name
+/// ("StreamBIM") moves into it. Ignored by the watcher and the sweep (`ignore::IGNORED_PREFIXES`).
+const RELAYOUT_PREFIX: &str = ".synka-relayout-";
+
+/// Moves hub folders from the layout before service folders (`<root>\<hub>\<project>`) into
+/// their service folder (`<root>\<service>\<hub>\<project>`), with their contents as they are:
+/// downloaded and pinned files stay. Runs before the sync root is connected, so the moves are
+/// plain renames that no callback refuses. Windows refuses a second rename of a placeholder
+/// folder until the root is connected, so each folder is renamed at most once: a hub folder
+/// with its service's name moves into the service folder while that is built under a
+/// temporary name, which then becomes the service's. A hub folder that cannot move (a file in
+/// it is open) stays where it is and is tried again at the next start; meanwhile its projects
+/// are filled again in the new place, and the orphan sweep sets the old folder aside, saving
+/// its unsynced files, once it no longer matches any project.
+fn relayout_services(ctx: &Ctx) {
+    let root = ctx.paths.sync_root.clone();
+    let Ok(projects) = ctx.store.projects() else {
+        return;
+    };
+    let mut done = HashSet::new();
+    for p in projects.iter().filter(|p| p.enabled) {
+        let service = service_dir(&root, p.provider);
+        let building = root.join(format!("{RELAYOUT_PREFIX}{}", service_dir_name(p.provider)));
+        // An earlier start stopped between the two steps of a move under the service's name.
+        if exists(&building) {
+            if !exists(&service) {
+                if let Err(e) = std::fs::rename(&building, &service) {
+                    warn!("kunde inte döpa om {}: {e}", building.display());
+                }
+            } else if std::fs::remove_dir(&building).is_ok() {
+                info!("tog bort tom {}", building.display());
+            }
+        }
+        if !done.insert(p.hub_id.clone()) {
+            continue;
+        }
+        let old = root.join(sanitize_name(&p.hub_name));
+        let new_hub = hub_dir(&root, p);
+        if !old.is_dir()
+            || naming::same_path(&old, &new_hub)
+            || exists(&new_hub)
+            || !is_hub_folder(&old, p)
+        {
+            continue;
+        }
+        let moved = if naming::same_path(&old, &service) {
+            // The hub folder has the service's name: build the service folder beside it.
+            let to = building.join(new_hub.file_name().unwrap_or_default());
+            (|| -> Result<()> {
+                let mut spec = service_dir_spec(p.provider);
+                spec.name = format!("{RELAYOUT_PREFIX}{}", service_dir_name(p.provider));
+                if !exists(&building) {
+                    ph::create_placeholders(&root, &[spec])?;
+                }
+                std::fs::rename(&old, &to)?;
+                std::fs::rename(&building, &service)?;
+                Ok(())
+            })()
+        } else {
+            (|| -> Result<()> {
+                if !service.is_dir() {
+                    ph::create_placeholders(&root, &[service_dir_spec(p.provider)])?;
+                }
+                std::fs::rename(&old, &new_hub)?;
+                Ok(())
+            })()
+        };
+        match moved {
+            Ok(()) => info!("flyttade {} till {}", old.display(), new_hub.display()),
+            Err(e) => warn!(
+                "kunde inte flytta {} till {}: {e:#}",
+                old.display(),
+                new_hub.display()
+            ),
+        }
+    }
+}
+
+/// `dir` is this project's hub folder as Synka made it: a Kind::Hub placeholder of its hub.
+fn is_hub_folder(dir: &Path, p: &Project) -> bool {
+    ph::placeholder_info(dir)
+        .ok()
+        .flatten()
+        .and_then(|info| ph::decode_identity(&info.identity))
+        .is_some_and(|(kind, _, id)| kind == Kind::Hub && id == p.hub_id)
+}
+
+/// Removes the hub folder that held the set-aside copy `aside` if it is now empty, then its
+/// service folder if that is empty too. Never the sync root itself (a whole service folder is
+/// set aside directly in it).
 fn remove_empty_hub(ctx: &Ctx, aside: &Path) {
-    if let Some(hub_dir) = aside
-        .parent()
-        .filter(|d| !naming::same_path(d, &ctx.paths.sync_root))
-    {
-        let _ = std::fs::remove_dir(hub_dir);
+    let mut dir = aside.parent();
+    while let Some(d) = dir.filter(|d| !naming::same_path(d, &ctx.paths.sync_root)) {
+        if std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
     }
 }
 
@@ -6095,16 +6288,20 @@ fn remove_empty_hub(ctx: &Ctx, aside: &Path) {
 fn ensure_project_dirs(ctx: &Ctx, p: &Project) -> Result<()> {
     let root = ctx.paths.sync_root.clone();
     std::fs::create_dir_all(&root)?;
-    let hub_name = sanitize_name(&p.hub_name);
-    let hub_dir = root.join(&hub_name);
-    if !hub_dir.is_dir() {
-        ph::create_placeholders(&root, &[hub_dir_spec(p)])?;
-    } else if plain_dir(&hub_dir) {
-        // Left as a normal folder when an earlier sync root went away. Make it a hub placeholder
-        // again (in sync, fully populated, like a new one); its contents stay as they are.
-        let identity = ph::encode_identity(Kind::Hub, 0, &p.hub_id);
-        if let Err(e) = ph::convert_to_placeholder(&hub_dir, &identity, true) {
-            warn!("kunde inte koppla {} till Synka: {e:#}", hub_dir.display());
+    let service_dir = service_dir(&root, p.provider);
+    let hub_dir = hub_dir(&root, p);
+    // A service or hub folder left as a normal folder when an earlier sync root went away
+    // becomes a placeholder again (in sync, fully populated, like a new one); its contents stay.
+    for (dir, parent, spec) in [
+        (&service_dir, &root, service_dir_spec(p.provider)),
+        (&hub_dir, &service_dir, hub_dir_spec(p)),
+    ] {
+        if !dir.is_dir() {
+            ph::create_placeholders(parent, &[spec])?;
+        } else if plain_dir(dir) {
+            if let Err(e) = ph::convert_to_placeholder(dir, &spec.identity, true) {
+                warn!("kunde inte koppla {} till Synka: {e:#}", dir.display());
+            }
         }
     }
     if !project_dir(&root, p).is_dir() {
@@ -8200,7 +8397,7 @@ fn adopt(ctx: &Ctx, p: &Project, path: &Path, w: &mut Work) {
     let Some(comps) = rel_components(&ctx.paths.sync_root, path) else {
         return;
     };
-    if comps.len() < 3 || !exists(path) {
+    if comps.len() <= PROJECT_DEPTH || !exists(path) {
         return;
     }
     if ignore::ignored(&comps.iter().collect::<PathBuf>(), attributes_of(path)) {
@@ -8208,7 +8405,7 @@ fn adopt(ctx: &Ctx, p: &Project, path: &Path, w: &mut Work) {
     }
     let mut parent = p.root_id().to_string();
     let mut cur = project_dir(&ctx.paths.sync_root, p);
-    let rest = &comps[2..];
+    let rest = &comps[PROJECT_DEPTH..];
     for (i, c) in rest.iter().enumerate() {
         cur.push(c);
         let last = i + 1 == rest.len();
@@ -8279,12 +8476,13 @@ fn process_local_with_info(
         let Some(comps) = rel_components(&ctx.paths.sync_root, &path) else {
             continue;
         };
-        if comps.len() < 3 {
+        if comps.len() <= PROJECT_DEPTH {
             continue;
         }
-        let Some(p) = projects.iter().find(|p| {
-            p.enabled && !project_resetting(p.pid) && project_matches(p, &comps[0], &comps[1])
-        }) else {
+        let Some(p) = projects
+            .iter()
+            .find(|p| p.enabled && !project_resetting(p.pid) && project_matches(p, &comps))
+        else {
             continue;
         };
         let Ok(md) = std::fs::symlink_metadata(&path) else {
@@ -8304,7 +8502,7 @@ fn process_local_with_info(
         if ignore::ignored(&comps.iter().collect::<PathBuf>(), attrs) {
             continue;
         }
-        let rest = &comps[2..];
+        let rest = &comps[PROJECT_DEPTH..];
         let leaf = rest[rest.len() - 1].clone();
         let mut parent = p.root_id().to_string();
         let mut ok = true;
@@ -8867,10 +9065,10 @@ fn rename_target(ctx: &Ctx, p: &Project, req: &RenameReq) -> Target {
     let Some(comps) = rel_components(&ctx.paths.sync_root, &req.target_path) else {
         return Target::Elsewhere;
     };
-    if comps.len() < 3 || !project_matches(p, &comps[0], &comps[1]) {
+    if comps.len() <= PROJECT_DEPTH || !project_matches(p, &comps) {
         return Target::Elsewhere;
     }
-    Target::Within(comps[2..].to_vec())
+    Target::Within(comps[PROJECT_DEPTH..].to_vec())
 }
 
 fn handle_rename(ctx: &Ctx, req: &RenameReq) -> Work {
@@ -9186,9 +9384,9 @@ fn reconcile(ctx: &Ctx) -> Work {
                 continue;
             };
             match rel_components(&ctx.paths.sync_root, path) {
-                Some(comps) if comps.len() > 3 && project_matches(&p, &comps[0], &comps[1]) => {
+                Some(comps) if comps.len() > PROJECT_DEPTH + 1 && project_matches(&p, &comps) => {
                     info!("{}: {} flyttades medan motorn var stoppad", p.name, it.name);
-                    record_local_rename(ctx, &p, it.kind, &it.id, &comps[2..], &mut w);
+                    record_local_rename(ctx, &p, it.kind, &it.id, &comps[PROJECT_DEPTH..], &mut w);
                 }
                 // Somewhere ACC cannot follow (another project, directly in the project folder),
                 // which is refused when the engine runs: the item comes back at its place.
@@ -10889,7 +11087,7 @@ pub(crate) mod tests {
     #[test]
     fn free_up_directory_requires_its_own_synka_identity_and_path() {
         let root = Path::new(r"C:\Synka");
-        let path = Path::new(r"C:\Synka\Hub\Project\Project Files");
+        let path = Path::new(r"C:\Synka\Forma\Hub\Project\Project Files");
         let own = ph::encode_identity(Kind::Folder, 7, "co.ROOT");
         let foreign = ph::encode_identity(Kind::Folder, 8, "co.ROOT");
         assert!(free_up_directory_identity_matches(
@@ -10918,7 +11116,7 @@ pub(crate) mod tests {
         ));
         assert!(!free_up_directory_identity_matches(
             root,
-            Path::new(r"D:\Other\Hub\Project\Project Files"),
+            Path::new(r"D:\Other\Forma\Hub\Project\Project Files"),
             &own,
             Kind::Folder,
             7,
@@ -11866,6 +12064,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_service_keeps_its_hubs_under_its_own_folder() {
+        assert_eq!(
+            hub_label(Provider::Acc, "b.hub", "Byggstyrning"),
+            "Byggstyrning"
+        );
+        for (key, server) in [
+            ("app", "Europe"),
+            ("sweden", "Sweden"),
+            ("australia", "Australia"),
+            ("spf", "SPF"),
+            ("bim.example.com", "bim.example.com"),
+        ] {
+            assert_eq!(
+                hub_label(
+                    Provider::StreamBim,
+                    &format!("streambim:{key}"),
+                    &crate::api::streambim::hub_name(key)
+                ),
+                server
+            );
+        }
+        assert_eq!(
+            hub_label(Provider::Interaxo, "ix:c", "Interaxo – Example Corp"),
+            "Example Corp"
+        );
+        let root = Path::new(r"C:\Synka");
+        let mut p = fixture("service-dirs").p;
+        assert_eq!(
+            project_dir(root, &p),
+            root.join("Forma").join("Byggstyrning").join("Köpmannen")
+        );
+        p.provider = Provider::StreamBim;
+        p.hub_id = "streambim:sweden".into();
+        p.hub_name = "StreamBIM Sweden".into();
+        assert_eq!(
+            project_dir(root, &p),
+            root.join("StreamBIM").join("Sweden").join("Köpmannen")
+        );
+        assert!(project_matches(
+            &p,
+            &[
+                "streambim".into(),
+                "sweden".into(),
+                "köpmannen".into(),
+                "a.pdf".into()
+            ]
+        ));
+        assert!(!project_matches(
+            &p,
+            &["Forma".into(), "Sweden".into(), "Köpmannen".into()]
+        ));
+    }
+
+    #[test]
     fn orphan_folders_are_those_no_enabled_project_has() {
         let f = fixture("orphans");
         let root = f.ctx.paths.sync_root.clone();
@@ -11873,7 +12125,8 @@ pub(crate) mod tests {
         let old_project = hub.join("Gammalt projekt");
         let old_hub = root.join("StreamBIM");
         std::fs::create_dir_all(&old_project).unwrap();
-        std::fs::create_dir_all(old_hub.join("Nobel Center").join("Dokument")).unwrap();
+        std::fs::create_dir_all(old_hub.join("Europe").join("Nobel Center").join("Dokument"))
+            .unwrap();
         std::fs::create_dir_all(hub.join(".synka-reset-20261111-120000-Köpmannen")).unwrap();
         std::fs::write(root.join("desktop.ini"), b"").unwrap();
         let mut found = orphan_dirs(&f.ctx);
@@ -11882,10 +12135,12 @@ pub(crate) mod tests {
         expected.sort();
         assert_eq!(found, expected);
 
-        // A project of another hub in use keeps that hub folder; only its other folders go.
+        // A project of another service in use keeps that service and hub folder; only their
+        // other folders go.
         let mut nobel = f.p.clone();
         nobel.project_id = "s.nobel".into();
-        nobel.hub_id = "s.hub".into();
+        nobel.provider = Provider::StreamBim;
+        nobel.hub_id = "streambim:app".into();
         nobel.hub_name = "StreamBIM".into();
         nobel.name = "Nobel Center".into();
         f.ctx.store.upsert_project(&nobel).unwrap();
@@ -11919,7 +12174,7 @@ pub(crate) mod tests {
         // With nothing synced, everything goes, but the sync root itself stays.
         f.ctx.store.set_project_enabled(f.p.pid, false).unwrap();
         let (names, saved, _) = sweep_orphans(&f.ctx);
-        assert_eq!(names, vec!["Byggstyrning".to_string()]);
+        assert_eq!(names, vec!["Forma".to_string()]);
         assert_eq!(saved, 0);
         assert!(root.is_dir(), "the sync root was removed");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
@@ -12148,7 +12403,7 @@ pub(crate) mod tests {
 
         let moved = relocate::set_aside(&f.ctx, &to).unwrap();
         assert_eq!(moved.asides.len(), 1);
-        assert!(!f.pdir.exists(), "the hub folder is set aside");
+        assert!(!f.pdir.exists(), "the service folder is set aside");
         assert!(
             f.ctx.store.item(f.p.pid, "LIN1").unwrap().is_none(),
             "rows are forgotten"
@@ -12166,7 +12421,8 @@ pub(crate) mod tests {
         let dest = dest.unwrap();
         assert_eq!(
             std::fs::read(
-                dest.join("Köpmannen")
+                dest.join("Byggstyrning")
+                    .join("Köpmannen")
                     .join("Project Files")
                     .join("ny fil.docx")
             )
