@@ -84,9 +84,7 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
    `Kind::Hub` placeholders (a service folder's id is `service:<provider>`). The project folder
    is ours (id `PROJECT_ROOT_ID`) and holds the project's top folders, "Project Files" or, for a
    user with partial access, each highest folder they reach
-   (`topFolders?projectFilesOnly=true`). Both products can run side by side. A root from before
-   service folders (`Synka\<hub>\<project>`) is moved at start, before the root is connected,
-   with its contents as they are (`relayout_services`).
+   (`topFolders?projectFilesOnly=true`). Both products can run side by side.
 2. **Auth: own APS public-client app** "Synka" (Desktop/Mobile/SPA type,
    Authorization Code + PKCE, no secret), callback `http://localhost:47863/`, scopes
    `data:read data:write data:create user-profile:read`. The APS app must be renamed "Synka"

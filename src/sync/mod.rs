@@ -578,11 +578,6 @@ impl Engine {
         }
         let uid = self.sync_root_uid()?;
         let root = self.ctx.paths.sync_root.clone();
-        // Before the connection: once connected, renames of hub folders are refused.
-        let ctx = self.ctx.clone();
-        if let Err(e) = tokio::task::spawn_blocking(move || relayout_services(&ctx)).await {
-            warn!("flytten till tjänstemappar avbröts: {e}");
-        }
         let tx = live.cf_tx.clone();
         let root2 = root.clone();
         let conn = tokio::task::spawn_blocking(move || -> Result<cf::Connection> {
@@ -6182,93 +6177,6 @@ fn sweep_orphans(ctx: &Ctx) -> (Vec<String>, usize, Option<PathBuf>) {
         }
     }
     (names, saved, dest)
-}
-
-/// The name a service folder is built under while the hub folder that has its name
-/// ("StreamBIM") moves into it. Ignored by the watcher and the sweep (`ignore::IGNORED_PREFIXES`).
-const RELAYOUT_PREFIX: &str = ".synka-relayout-";
-
-/// Moves hub folders from the layout before service folders (`<root>\<hub>\<project>`) into
-/// their service folder (`<root>\<service>\<hub>\<project>`), with their contents as they are:
-/// downloaded and pinned files stay. Runs before the sync root is connected, so the moves are
-/// plain renames that no callback refuses. Windows refuses a second rename of a placeholder
-/// folder until the root is connected, so each folder is renamed at most once: a hub folder
-/// with its service's name moves into the service folder while that is built under a
-/// temporary name, which then becomes the service's. A hub folder that cannot move (a file in
-/// it is open) stays where it is and is tried again at the next start; meanwhile its projects
-/// are filled again in the new place, and the orphan sweep sets the old folder aside, saving
-/// its unsynced files, once it no longer matches any project.
-fn relayout_services(ctx: &Ctx) {
-    let root = ctx.paths.sync_root.clone();
-    let Ok(projects) = ctx.store.projects() else {
-        return;
-    };
-    let mut done = HashSet::new();
-    for p in projects.iter().filter(|p| p.enabled) {
-        let service = service_dir(&root, p.provider);
-        let building = root.join(format!("{RELAYOUT_PREFIX}{}", service_dir_name(p.provider)));
-        // An earlier start stopped between the two steps of a move under the service's name.
-        if exists(&building) {
-            if !exists(&service) {
-                if let Err(e) = std::fs::rename(&building, &service) {
-                    warn!("kunde inte döpa om {}: {e}", building.display());
-                }
-            } else if std::fs::remove_dir(&building).is_ok() {
-                info!("tog bort tom {}", building.display());
-            }
-        }
-        if !done.insert(p.hub_id.clone()) {
-            continue;
-        }
-        let old = root.join(sanitize_name(&p.hub_name));
-        let new_hub = hub_dir(&root, p);
-        if !old.is_dir()
-            || naming::same_path(&old, &new_hub)
-            || exists(&new_hub)
-            || !is_hub_folder(&old, p)
-        {
-            continue;
-        }
-        let moved = if naming::same_path(&old, &service) {
-            // The hub folder has the service's name: build the service folder beside it.
-            let to = building.join(new_hub.file_name().unwrap_or_default());
-            (|| -> Result<()> {
-                let mut spec = service_dir_spec(p.provider);
-                spec.name = format!("{RELAYOUT_PREFIX}{}", service_dir_name(p.provider));
-                if !exists(&building) {
-                    ph::create_placeholders(&root, &[spec])?;
-                }
-                std::fs::rename(&old, &to)?;
-                std::fs::rename(&building, &service)?;
-                Ok(())
-            })()
-        } else {
-            (|| -> Result<()> {
-                if !service.is_dir() {
-                    ph::create_placeholders(&root, &[service_dir_spec(p.provider)])?;
-                }
-                std::fs::rename(&old, &new_hub)?;
-                Ok(())
-            })()
-        };
-        match moved {
-            Ok(()) => info!("flyttade {} till {}", old.display(), new_hub.display()),
-            Err(e) => warn!(
-                "kunde inte flytta {} till {}: {e:#}",
-                old.display(),
-                new_hub.display()
-            ),
-        }
-    }
-}
-
-/// `dir` is this project's hub folder as Synka made it: a Kind::Hub placeholder of its hub.
-fn is_hub_folder(dir: &Path, p: &Project) -> bool {
-    ph::placeholder_info(dir)
-        .ok()
-        .flatten()
-        .and_then(|info| ph::decode_identity(&info.identity))
-        .is_some_and(|(kind, _, id)| kind == Kind::Hub && id == p.hub_id)
 }
 
 /// Removes the hub folder that held the set-aside copy `aside` if it is now empty, then its
@@ -12129,9 +12037,12 @@ pub(crate) mod tests {
             .unwrap();
         std::fs::create_dir_all(hub.join(".synka-reset-20261111-120000-Köpmannen")).unwrap();
         std::fs::write(root.join("desktop.ini"), b"").unwrap();
+        // A hub folder of the layout before service folders (`Synka\<hub>\<project>`).
+        let before_services = root.join("Byggstyrning");
+        std::fs::create_dir_all(before_services.join("Köpmannen").join("Project Files")).unwrap();
         let mut found = orphan_dirs(&f.ctx);
         found.sort();
-        let mut expected = vec![old_project, old_hub];
+        let mut expected = vec![old_project, old_hub, before_services];
         expected.sort();
         assert_eq!(found, expected);
 
@@ -12144,7 +12055,18 @@ pub(crate) mod tests {
         nobel.hub_name = "StreamBIM".into();
         nobel.name = "Nobel Center".into();
         f.ctx.store.upsert_project(&nobel).unwrap();
-        assert_eq!(orphan_dirs(&f.ctx), vec![hub.join("Gammalt projekt")]);
+        // Before service folders, the StreamBIM hub folder held the projects directly.
+        let before = root.join("StreamBIM").join("Nobel Center");
+        std::fs::create_dir_all(before.join("Dokument")).unwrap();
+        let mut found = orphan_dirs(&f.ctx);
+        found.sort();
+        let mut expected = vec![
+            hub.join("Gammalt projekt"),
+            before,
+            root.join("Byggstyrning"),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     #[test]
