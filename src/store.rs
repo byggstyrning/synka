@@ -1468,11 +1468,12 @@ impl Store {
         )
     }
 
-    /// Revive one failed job (the user asked to try it again). False when it is not failed.
+    /// Revive a failed job and every other failed job of the same item (the user asked to try
+    /// that item again). False when it is not failed.
     pub fn retry_dead_job(&self, id: i64) -> Result<bool> {
         let c = self.conn()?;
         let n = c.execute(
-            "UPDATE outbox SET dead = 0, attempts = 0, next_ms = 0 WHERE id = ?1 AND dead = 1",
+            "UPDATE outbox SET dead = 0, attempts = 0, next_ms = 0 WHERE dead = 1 AND (id = ?1              OR (item IS NOT NULL AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = ?1              AND o.dead = 1 AND o.pid = outbox.pid AND o.item = outbox.item)))",
             params![id],
         )?;
         Ok(n > 0)
@@ -2134,6 +2135,26 @@ mod tests {
         assert!(store.has_unsupported_job(pid, "local-unsupported").unwrap());
         assert_eq!(store.retry_dead_jobs().unwrap(), 0);
         assert_eq!(store.job_counts().unwrap(), (1, 0));
+    }
+
+    #[test]
+    fn retrying_one_failed_job_revives_every_failed_job_of_its_item() {
+        let (store, _g) = open_temp("retry-item");
+        let pid = store.upsert_project(&project()).unwrap();
+        let first = store.enqueue(pid, "upload", Some("f1"), "{}").unwrap();
+        let second = store.enqueue(pid, "upload", Some("f1"), "{}").unwrap();
+        let other = store.enqueue(pid, "upload", Some("f2"), "{}").unwrap();
+        for id in [first, second, other] {
+            store.job_failed(id, 0, "fel", true).unwrap();
+        }
+        assert_eq!(store.job_counts().unwrap(), (0, 3));
+        assert!(store.retry_dead_job(second).unwrap());
+        assert_eq!(
+            store.job_counts().unwrap(),
+            (2, 1),
+            "both jobs of f1, not f2"
+        );
+        assert_eq!(store.dead_jobs(10).unwrap()[0].id, other);
     }
 
     #[test]

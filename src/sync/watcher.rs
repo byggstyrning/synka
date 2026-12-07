@@ -142,7 +142,7 @@ fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
 }
 
 fn file_attributes(path: &Path) -> u32 {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(once(0)).collect();
+    let wide = crate::cf::placeholder::wide_path(path);
     let a = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
     if a == INVALID_ATTRS {
         0 // vanished (or inaccessible): treat as a plain file

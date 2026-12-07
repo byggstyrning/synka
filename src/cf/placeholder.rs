@@ -137,8 +137,42 @@ pub fn ms_to_filetime(ms: i64) -> i64 {
     (ms + UNIX_TO_FILETIME_MS) * 10_000
 }
 
+/// A path as a NUL-terminated wide string for Win32 and Cloud Files calls, with the `\\?\`
+/// long-path prefix when it is too long for the plain form (a directory path must leave room
+/// for an 8.3 name under MAX_PATH, hence 248). Rust's own file calls add the prefix
+/// themselves; a raw `CreateFileW` or `GetFileAttributesW` does not, and fails a deep path
+/// with "path not found" (0x80070003). That left deep files unchecked, logged on every pass.
+pub(crate) fn wide_path(p: &Path) -> Vec<u16> {
+    let text = p.as_os_str().to_string_lossy();
+    let prefix = if text.chars().count() < 248 || text.starts_with(r"\\?\") {
+        None
+    } else if text.as_bytes().get(1) == Some(&b':') {
+        Some((r"\\?\", 0))
+    } else if text.starts_with(r"\\") && !text.starts_with(r"\\.\") {
+        Some((r"\\?\UNC\", 2))
+    } else {
+        None
+    };
+    let Some((prefix, skip)) = prefix else {
+        return p.as_os_str().encode_wide().chain(once(0)).collect();
+    };
+    // `\\?\` turns off Windows' normalisation, which would have turned `/` into `\`.
+    let slash = u16::from(b'/');
+    let back = u16::from(b'\\');
+    prefix
+        .encode_utf16()
+        .chain(
+            p.as_os_str()
+                .encode_wide()
+                .skip(skip)
+                .map(|c| if c == slash { back } else { c }),
+        )
+        .chain(once(0))
+        .collect()
+}
+
 fn wide(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain(once(0)).collect()
+    wide_path(p)
 }
 
 /// Owned handle from either CreateFileW (plain) or CfOpenFileWithOplock (protected).
@@ -907,6 +941,47 @@ pub fn set_read_only(path: &Path, read_only: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text(w: &[u16]) -> String {
+        String::from_utf16(&w[..w.len() - 1]).unwrap()
+    }
+
+    #[test]
+    fn a_long_path_gets_the_long_path_prefix_and_a_short_one_does_not() {
+        assert_eq!(
+            text(&wide_path(Path::new(r"C:\Synka\a.txt"))),
+            r"C:\Synka\a.txt"
+        );
+        let deep = format!(r"C:\Synka\{}\f.json", "d".repeat(260));
+        assert_eq!(text(&wide_path(Path::new(&deep))), format!(r"\\?\{deep}"));
+        let unc = format!(r"\\server\share\{}", "d".repeat(260));
+        assert_eq!(
+            text(&wide_path(Path::new(&unc))),
+            format!(r"\\?\UNC\server\share\{}", "d".repeat(260))
+        );
+        let already = format!(r"\\?\C:\{}", "d".repeat(260));
+        assert_eq!(text(&wide_path(Path::new(&already))), already);
+    }
+
+    /// The case from the field: a file deeper than MAX_PATH could not be checked at all.
+    #[test]
+    fn a_file_deeper_than_max_path_can_be_checked() {
+        let base = std::env::temp_dir().join(format!("synka-deep-{}", std::process::id()));
+        let mut dir = base.clone();
+        while dir.as_os_str().len() < 300 {
+            dir.push("a-rather-long-folder-name-for-depth");
+        }
+        let result = (|| -> Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            let file = dir.join("minimal_spaces.boundaries.golden.json");
+            std::fs::write(&file, b"{}")?;
+            assert!(placeholder_info(&file)?.is_none());
+            assert!(placeholder_info(&dir)?.is_none());
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&base);
+        result.unwrap();
+    }
 
     #[test]
     fn ordinary_files_and_directories_need_no_cloud_provider() {

@@ -98,8 +98,13 @@ public sealed class FailedRow
 
     public string Name => string.IsNullOrWhiteSpace(Item.Name) ? Lang.T("Ändring", "Change") : Item.Name!;
 
-    public string Subtitle => string.Join(" · ", new[] { Item.Project, ErrorDisplay.FriendlyDetail(Item.Error) }
+    public string Subtitle => string.Join(" · ", new[] { Item.Project, Attempts, ErrorDisplay.FriendlyDetail(Item.Error) }
         .Where(part => !string.IsNullOrWhiteSpace(part)));
+
+    /// <summary>How many times this item has failed, when more than once.</summary>
+    private string? Attempts => Item.Count > 1
+        ? Lang.T($"misslyckades {Fmt.Count(Item.Count)} gånger", $"failed {Fmt.Count(Item.Count)} times")
+        : null;
 
     public string ToolTip => string.Join("\n", new[] { Name, Item.Project, Item.Path, ErrorDisplay.FailureDetail(Item.Error) }
         .Where(part => !string.IsNullOrWhiteSpace(part)));

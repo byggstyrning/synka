@@ -63,6 +63,15 @@ public static class ErrorDisplay
         }
 
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        // The engine's IncompleteConflictCopy: the file changed both here and in the cloud, and
+        // the local version cannot be kept as a copy because not all of it is on this computer.
+        // Its text names the local path, which SafeMessage hides; this says what it means.
+        if (raw.Contains("kan inte skapa konfliktkopia", StringComparison.Ordinal))
+        {
+            return Lang.T(
+                "Filen har ändrats både här och i molnet. Synka kan inte spara din version som kopia eftersom hela filen inte finns på datorn. Ersätt med molnversionen, eller öppna filen så att den hämtas klart och försök igen.",
+                "The file changed both here and in the cloud. Synka cannot keep your version as a copy because not all of the file is on this computer. Replace it with the cloud version, or open the file so it finishes downloading and retry.");
+        }
         if (raw.Contains("HTTP ", StringComparison.OrdinalIgnoreCase) || raw.Contains("{\"jsonapi\"", StringComparison.Ordinal))
         {
             return Lang.T(

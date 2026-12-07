@@ -277,6 +277,8 @@ pub struct FailedItem {
     pub folder: bool,
     pub kind: String,
     pub error: String,
+    /// Failed jobs of this item (the newest one is shown; a retry revives them all).
+    pub count: i64,
 }
 
 /// One active download or upload. `direction` is "down" or "up"; sizes in bytes.

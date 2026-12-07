@@ -3756,7 +3756,12 @@ impl Engine {
             }
         };
         drop(recovery);
-        info!("{}: {} byggs om från ACC", p.name, set.name);
+        info!(
+            "{}: {} byggs om från {}",
+            p.name,
+            set.name,
+            p.provider.label()
+        );
         self.ctx.ui.activity("reset", &set.name, &p.name, "");
         self.schedule_now(p.pid);
         self.touch(p.pid);
@@ -3770,7 +3775,7 @@ impl Engine {
         let Some(aside) = set.aside.clone() else {
             self.ctx.ui.send(UiMsg::notify(
                 Severity::Info,
-                format!("{} byggs om från ACC.", set.name),
+                format!("{} byggs om från molnet.", set.name),
             ));
             return;
         };
@@ -3786,9 +3791,9 @@ impl Engine {
         let msg = match &dest {
             Some(d) if saved > 0 => {
                 crate::diag::reveal(d);
-                format!("{} byggs om från ACC. {saved} lokala ändringar som inte var synkade sparades i {}.", set.name, d.display())
+                format!("{} byggs om från molnet. {saved} lokala ändringar som inte var synkade sparades i {}.", set.name, d.display())
             }
-            _ => format!("{} byggs om från ACC.", set.name),
+            _ => format!("{} byggs om från molnet.", set.name),
         };
         info!("{project}: {msg}");
         self.ctx.ui.send(UiMsg::notify(Severity::Info, msg));
@@ -3970,7 +3975,7 @@ impl Engine {
         .await
         .unwrap_or((0, Vec::new()));
         let mut msg = format!(
-            "Synkmappen flyttas till {}. Alla projekt byggs om där från ACC.",
+            "Synkmappen flyttas till {}. Alla projekt byggs om där från molnet.",
             to.display()
         );
         if saved > 0 {
@@ -5100,15 +5105,36 @@ fn server_asleep(provider: Provider, e: &anyhow::Error) -> bool {
         })
 }
 
-/// How many failed jobs the window lists (the count in `failed_jobs` is complete).
-const FAILED_SHOWN: i64 = 50;
+/// How many failed items the window lists (the count in `failed_jobs` is complete), and how
+/// many of the newest failed jobs are read to find them.
+const FAILED_SHOWN: usize = 50;
+const FAILED_SCANNED: i64 = 500;
 
-/// The failed jobs the user can act on, newest first: where the item is and why it failed.
+/// The failed jobs the user can act on, newest first, one row per item (with how many of its
+/// jobs failed): where the item is and why it failed.
 fn failed_items(ctx: &Ctx) -> Vec<FailedItem> {
-    let jobs = ctx.store.dead_jobs(FAILED_SHOWN).unwrap_or_default();
+    let jobs = ctx.store.dead_jobs(FAILED_SCANNED).unwrap_or_default();
+    let mut counts: HashMap<(Pid, String), i64> = HashMap::new();
+    for j in &jobs {
+        if let Some(item) = &j.item {
+            *counts.entry((j.pid, item.clone())).or_default() += 1;
+        }
+    }
+    let mut seen: HashSet<(Pid, String)> = HashSet::new();
     let mut projects: HashMap<Pid, Option<Project>> = HashMap::new();
     jobs.into_iter()
+        .filter(|j| {
+            j.item
+                .as_ref()
+                .is_none_or(|i| seen.insert((j.pid, i.clone())))
+        })
+        .take(FAILED_SHOWN)
         .filter_map(|j| {
+            let count = j
+                .item
+                .as_ref()
+                .and_then(|i| counts.get(&(j.pid, i.clone())).copied())
+                .unwrap_or(1);
             let p = projects
                 .entry(j.pid)
                 .or_insert_with(|| ctx.store.project(j.pid).ok().flatten())
@@ -5136,6 +5162,7 @@ fn failed_items(ctx: &Ctx) -> Vec<FailedItem> {
                 folder: item.is_some_and(|it| it.kind.is_dir()),
                 kind: j.kind,
                 error: j.error.unwrap_or_default(),
+                count,
             })
         })
         .collect()
@@ -8213,6 +8240,21 @@ fn adopt(ctx: &Ctx, p: &Project, path: &Path, w: &mut Work) {
     }
 }
 
+/// Paths whose placeholder check has failed and been warned about. The check is retried on
+/// every pass; a path that keeps failing is warned about once per run, then logged at debug
+/// level (a few hundred such paths once wrote 180 MB of log a day).
+static CHECK_WARNED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+/// True the first time `path` fails its placeholder check in this run.
+fn first_check_failure(path: &Path) -> bool {
+    let mut warned = CHECK_WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let warned = warned.get_or_insert_with(HashSet::new);
+    if warned.len() >= 10_000 {
+        return false;
+    }
+    warned.insert(path.to_path_buf())
+}
+
 /// Process local paths under the sync root (watcher batches or a rescan).
 fn process_local(ctx: &Ctx, paths: Vec<PathBuf>) -> Work {
     process_local_with_info(ctx, paths, ph::placeholder_info)
@@ -8284,10 +8326,17 @@ fn process_local_with_info(
         let info = match placeholder_info(&path) {
             Ok(info) => info,
             Err(error) => {
-                warn!(
-                    "kunde inte kontrollera platshållaren {}; försöker igen senare: {error:#}",
-                    path.display()
-                );
+                if first_check_failure(&path) {
+                    warn!(
+                        "kunde inte kontrollera platshållaren {}; försöker igen senare: {error:#}",
+                        path.display()
+                    );
+                } else {
+                    debug!(
+                        "platshållaren {} kan fortfarande inte kontrolleras: {error:#}",
+                        path.display()
+                    );
+                }
                 w.local_retry.push(path);
                 continue;
             }

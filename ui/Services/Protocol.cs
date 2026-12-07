@@ -33,7 +33,8 @@ public sealed record FailedItemInfo(
     string? Path,
     bool Folder,
     string? Kind,
-    string? Error);
+    string? Error,
+    long Count = 1);
 
 /// <summary>
 /// One document provider's account (docs\IPC.md, `status.accounts`). Provider is

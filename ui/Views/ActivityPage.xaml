@@ -110,7 +110,7 @@
                                 <TextBlock Text="{x:Bind Subtitle}"
                                            FontSize="12"
                                            TextWrapping="Wrap"
-                                           MaxLines="2"
+                                           MaxLines="3"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="1"

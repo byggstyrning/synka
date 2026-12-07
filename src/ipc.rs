@@ -1509,6 +1509,7 @@ mod tests {
                 folder: false,
                 kind: "upload".into(),
                 error: "fel".into(),
+                count: 3,
             }],
             offline_projects: vec!["Publika".into()],
             local_bytes: None,
