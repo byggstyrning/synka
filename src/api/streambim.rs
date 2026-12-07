@@ -742,6 +742,10 @@ pub async fn upload_file(
 }
 
 /// Upload `path` as a new document in `parent_id`. Returns the document as the server has it.
+/// The folder is listed first: a live document of the same name (ignoring case) that someone
+/// added since the last poll refuses the create before any bytes are sent, with the 409 the
+/// engine treats as a name collision: it keeps the local file as a conflict copy instead of
+/// adding a second document of that name.
 pub async fn create_item(
     api: &Api,
     p: &Project,
@@ -754,6 +758,21 @@ pub async fn create_item(
     let meta = parse_meta(p.meta.as_deref())?;
     let size = file_size(path).await?;
     ensure_uploadable(size)?;
+    let root = jsonapi_root(&meta);
+    let filter = format!("filter%5BfolderId%5D={}&", dm::pct(parent_id));
+    let taken = live_documents(api, &root, &filter)
+        .await?
+        .0
+        .iter()
+        .filter(|row| !moved_away(row, parent_id))
+        .filter_map(|row| file_item(p.pid, row, Some(parent_id)))
+        .any(|item| item.name.to_lowercase() == name.to_lowercase());
+    if taken {
+        return Err(ApiError::Status {
+            status: 409,
+            body: "name exists".into(),
+        });
+    }
     let ticket = create_ticket(api, &meta, name, size).await?;
     put_presigned(api, &ticket.url, path, size, progress).await?;
     let body = json!({"data": {
@@ -2147,6 +2166,13 @@ mod tests {
         }
     }
 
+    /// The first request of a create is the folder's listing (the name check): this folder has
+    /// no documents yet.
+    fn empty_folder(req: &Request, n: usize) -> Option<Fault> {
+        (n == 0 && req.method == "GET" && req.target.contains("/documents?"))
+            .then(|| listing(req, json!([])))
+    }
+
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i % 251) as u8).collect()
     }
@@ -2164,8 +2190,9 @@ mod tests {
                 "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}, "uploaded-by": {"data": {"id": "ada@example.com", "type": "users"}}},
             }}),
         );
-        let server = Server::new(move |req, _| {
-            upload_fault(req, "/project-1552/api/v1/v2/documents", &commit)
+        let server = Server::new(move |req, n| {
+            empty_folder(req, n)
+                .or_else(|| upload_fault(req, "/project-1552/api/v1/v2/documents", &commit))
                 .unwrap_or_else(|| Fault::reply(404, "unexpected"))
         })
         .await;
@@ -2191,19 +2218,26 @@ mod tests {
         assert_eq!(*last.lock().unwrap(), (300_000, 300_000));
 
         let requests = server.requests();
-        assert_eq!(requests.len(), 3);
-        let ticket = body_of(&requests[0]);
+        assert_eq!(requests.len(), 4);
+        // The name check: the target folder's live documents.
+        assert_eq!(requests[0].method, "GET");
+        assert!(
+            requests[0].target.contains("filter%5BfolderId%5D=7&"),
+            "{}",
+            requests[0].target
+        );
+        let ticket = body_of(&requests[1]);
         assert_eq!(ticket["data"]["type"], "attachments");
         assert_eq!(ticket["data"]["attributes"]["filename"], "plan.pdf");
         assert_eq!(ticket["data"]["attributes"]["file-size"], 300_000);
         // The S3 PUT: no StreamBIM credentials, the raw bytes, and a declared length.
-        let put = &requests[1];
+        let put = &requests[2];
         assert_eq!(put.method, "PUT");
         assert_eq!(put.header("authorization"), None);
         assert_eq!(put.header("content-type"), Some("application/octet-stream"));
         assert_eq!(put.body, bytes);
         // The commit names the ticket, the parent and the size.
-        let commit = body_of(&requests[2]);
+        let commit = body_of(&requests[3]);
         assert_eq!(commit["data"]["attributes"]["filesize"], 300_000);
         assert_eq!(
             commit["data"]["relationships"]["upload-ticket"]["data"]["id"],
@@ -2537,8 +2571,9 @@ mod tests {
         let file = TestFile::new(&pattern(300_000));
         let commit = reply(200, json!({"data": {"id": "1002", "type": "documents"}}));
         // The read-back of the new document fails: the answer to the POST is all there is.
-        let server = Server::new(move |req, _| {
-            upload_fault(req, "/project-1552/api/v1/v2/documents", &commit)
+        let server = Server::new(move |req, n| {
+            empty_folder(req, n)
+                .or_else(|| upload_fault(req, "/project-1552/api/v1/v2/documents", &commit))
                 .unwrap_or(Fault::Disconnect)
         })
         .await;
@@ -2574,7 +2609,8 @@ mod tests {
         let file = TestFile::new(&pattern(300_000));
         let older = json!({"id": "990", "type": "documents", "attributes": {"filename": "plan.pdf", "filesize": 5, "revision": 1, "is-deleted": false}, "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}});
         let created = json!({"id": "1002", "type": "documents", "attributes": {"filename": "plan.pdf", "filesize": 300000, "revision": 1, "is-deleted": false}, "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}});
-        // Listed: the newest file of that name and size is the one just made.
+        // Listed after the commit (the folder was empty at the name check, so `older` came
+        // meanwhile): the newest file of that name and size is the one just made.
         for (commit, docs, expect) in [
             (
                 reply(200, json!({})),
@@ -2590,8 +2626,9 @@ mod tests {
             (reply(200, json!({})), json!([older.clone()]), None),
             (Fault::reply(200, "not json"), json!([]), None),
         ] {
-            let server = Server::new(move |req, _| {
-                upload_fault(req, "/project-1552/api/v1/v2/documents", &commit)
+            let server = Server::new(move |req, n| {
+                empty_folder(req, n)
+                    .or_else(|| upload_fault(req, "/project-1552/api/v1/v2/documents", &commit))
                     .unwrap_or_else(|| listing(req, docs.clone()))
             })
             .await;
@@ -2617,6 +2654,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_taken_since_the_last_poll_is_refused_before_any_upload() {
+        let file = TestFile::new(&pattern(10));
+        let theirs = json!({"id": "990", "type": "documents", "attributes": {"filename": "Plan.PDF", "filesize": 5, "revision": 1, "is-deleted": false}, "relationships": {"parent": {"data": {"id": "7", "type": "folders"}}}});
+        let server = Server::new(move |req, _| listing(req, json!([theirs.clone()]))).await;
+        let progress = |_: u64, _: u64| {};
+        let err = create_item(
+            &api_for(&server),
+            &project(&server.origin),
+            "7",
+            "plan.pdf",
+            PENDING_STORAGE,
+            &file.0,
+            &progress,
+        )
+        .await
+        .unwrap_err();
+        // The engine keeps the local file as a conflict copy on this 409.
+        assert_eq!(err.status(), Some(409));
+        assert_eq!(
+            server.count(),
+            1,
+            "the listing only: no ticket, no upload, no commit"
+        );
     }
 
     #[tokio::test]
@@ -2649,7 +2712,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_upload_never_shows_the_presigned_url() {
-        let server = Server::new(|req, _| {
+        let server = Server::new(|req, n| {
+            if let Some(empty) = empty_folder(req, n) {
+                return empty;
+            }
             let host = req.header("host").unwrap_or_default();
             match (req.method.as_str(), req.target.as_str()) {
                 ("POST", "/project-1552/api/v1/v2/upload-tickets") => reply(
