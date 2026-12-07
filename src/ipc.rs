@@ -407,6 +407,9 @@ fn status_json(s: &Status) -> Value {
         "held_deletes": s.held_deletes,
         "failed": s.failed,
         "offline_projects": s.offline_projects,
+        "checking": s.checking,
+        "next_check_ms": s.next_check_ms,
+        "last_check_ms": s.last_check_ms,
         "local_bytes": s.local_bytes,
         "engine_version": s.engine_version,
         "accounts": s.accounts.iter().map(account_json).collect::<Vec<Value>>(),
@@ -1512,6 +1515,9 @@ mod tests {
                 count: 3,
             }],
             offline_projects: vec!["Publika".into()],
+            checking: false,
+            next_check_ms: Some(1_700_000_900_000),
+            last_check_ms: Some(1_700_000_000_000),
             local_bytes: None,
             engine_version: "0.1.0".into(),
             accounts: vec![AccountStatus {
@@ -1553,6 +1559,9 @@ mod tests {
         assert_eq!(v["failed"][0]["job_id"], 7);
         assert_eq!(v["failed"][0]["folder"], false);
         assert_eq!(v["offline_projects"], json!(["Publika"]));
+        assert_eq!(v["checking"], json!(false));
+        assert_eq!(v["next_check_ms"], json!(1_700_000_900_000i64));
+        assert_eq!(v["last_check_ms"], json!(1_700_000_000_000i64));
     }
 
     #[test]

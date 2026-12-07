@@ -167,6 +167,13 @@ pub struct Status {
     /// Projects whose server is not running (StreamBIM answers 502 until the project is
     /// started): offline, not an error. Names, sorted.
     pub offline_projects: Vec<String>,
+    /// A check for changes in the cloud is running now (some project is being polled).
+    pub checking: bool,
+    /// When the next scheduled check starts (Unix ms): the earliest of the signed-in providers'
+    /// projects. None when nothing is scheduled (signed out, no project).
+    pub next_check_ms: Option<i64>,
+    /// When a check last finished without error (Unix ms).
+    pub last_check_ms: Option<i64>,
     /// File data on disk across projects (populated folders only). None until first counted.
     pub local_bytes: Option<u64>,
     pub engine_version: String,

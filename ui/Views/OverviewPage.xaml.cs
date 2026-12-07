@@ -156,8 +156,15 @@ public sealed partial class OverviewPage : Page
         _transferHoldTimer.Interval = TransferHold;
         _transferHoldTimer.IsRepeating = false;
         _transferHoldTimer.Tick += OnTransferHoldElapsed;
+        _checkTimer = DispatcherQueue.CreateTimer();
+        _checkTimer.Interval = TimeSpan.FromSeconds(1);
+        _checkTimer.IsRepeating = true;
+        _checkTimer.Tick += (_, _) => RefreshCheck();
         _signInHintDefault = SignInHint.Text;
     }
+
+    /// <summary>Counts down to the engine's next check while the page is shown.</summary>
+    private readonly DispatcherQueueTimer _checkTimer;
 
     private static EngineClient Engine => EngineClient.Instance;
 
@@ -184,6 +191,7 @@ public sealed partial class OverviewPage : Page
 
         Engine.PropertyChanged -= OnEnginePropertyChanged;
         _transferHoldTimer.Stop();
+        _checkTimer.Stop();
         _holdingLastTransfer = false;
     }
 
@@ -244,8 +252,7 @@ public sealed partial class OverviewPage : Page
         // engine the one useful action is to start it.
         var canStart = !connected && Engine.ConnectionState is EngineConnectionState.Disconnected or EngineConnectionState.NotRunning;
         OpenFolderButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        SyncNowButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        SyncNowButton.IsEnabled = signedIn;
+        RefreshCheck();
         StartEngineButton.Visibility = canStart ? Visibility.Visible : Visibility.Collapsed;
 
         // Shown while nothing is signed in (ACC is then the account to sign in). Another
@@ -277,6 +284,74 @@ public sealed partial class OverviewPage : Page
     private static string SignInSettingsText() => Engine.ProviderOffered(ProviderNames.Interaxo)
         ? Lang.T("Logga in på StreamBIM eller Interaxo under Konton.", "Sign in to StreamBIM or Interaxo under Accounts.")
         : Lang.T("Logga in på ACC eller StreamBIM under Konton.", "Sign in to ACC or StreamBIM under Accounts.");
+
+    /// <summary>
+    /// The check block: when Synka next looks for changes in the cloud (`status.next_check_ms`,
+    /// counted down each second), when it last did, and Synka nu right below. Shown while the
+    /// engine runs with an account signed in.
+    /// </summary>
+    private void RefreshCheck()
+    {
+        var status = Engine.IsConnected ? Engine.Status : null;
+        var show = status is { SignedIn: true } && Engine.IsSignedIn;
+        SetVisibility(CheckPanel, show ? Visibility.Visible : Visibility.Collapsed);
+        if (!show)
+        {
+            _checkTimer.Stop();
+            return;
+        }
+        SyncNowButton.IsEnabled = !status!.Checking;
+        SetText(CheckTimerText, CheckTimerLine(status, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        SetText(CheckInfoText, CheckInfoLine(status));
+        var counting = status.NextCheckMs is not null && !status.Checking;
+        if (counting && _attached && !_checkTimer.IsRunning)
+        {
+            _checkTimer.Start();
+        }
+        else if (!counting)
+        {
+            _checkTimer.Stop();
+        }
+    }
+
+    /// <summary>"Nästa kontroll om 12:34", or what happens instead.</summary>
+    internal static string CheckTimerLine(StatusInfo status, long nowMs)
+    {
+        if (status.Checking)
+        {
+            return Lang.T("Letar efter ändringar i molnet…", "Looking for changes in the cloud…");
+        }
+        if (status.NextCheckMs is not long next)
+        {
+            return Lang.T("Ingen kontroll schemalagd", "No check scheduled");
+        }
+        var left = TimeSpan.FromMilliseconds(Math.Max(0, next - nowMs));
+        if (left < TimeSpan.FromSeconds(1))
+        {
+            return Lang.T("Nästa kontroll börjar strax", "The next check starts shortly");
+        }
+        var clock = left.TotalHours >= 1
+            ? $"{(int)left.TotalHours}:{left.Minutes:00}:{left.Seconds:00}"
+            : $"{left.Minutes}:{left.Seconds:00}";
+        return Lang.T($"Nästa kontroll om {clock}", $"Next check in {clock}");
+    }
+
+    /// <summary>When the last check finished, and the pace.</summary>
+    private static string CheckInfoLine(StatusInfo status)
+    {
+        var pace = Lang.T(
+            "Synka letar efter ändringar var 15:e minut, oftare i projekt du arbetar i.",
+            "Synka looks for changes every 15 minutes, more often in projects you work in.");
+        if (status.LastCheckMs is not long last)
+        {
+            return pace;
+        }
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(last).ToLocalTime();
+        var when = at.Date == DateTime.Today
+            ? at.ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture)
+            : at.ToString("d MMM HH:mm", System.Globalization.CultureInfo.CurrentCulture);
+        return Lang.T($"Senast kontrollerat {when}. ", $"Last checked {when}. ") + pace;
+    }
 
     /// <summary>
     /// How often the engine looks for changes in the cloud, so a quiet hero does not read as
@@ -311,12 +386,9 @@ public sealed partial class OverviewPage : Page
 
     private static string? BasePaceLine(StatusInfo? status) => status?.State switch
     {
-        "synced" => Lang.T(
-            "Synka letar efter ändringar i molnet var 15:e minut, oftare i ett projekt du arbetar i. Klicka på Synka nu för att hämta direkt.",
-            "Synka looks for changes in the cloud every 15 minutes, more often in a project you work in. Click Sync now to fetch them right away."),
         "error" => Lang.T(
-            "Synka försöker igen om en kvart och väntar sedan längre, upp till en timme. Klicka på Synka nu för att försöka direkt.",
-            "Synka tries again in 15 minutes and then waits longer, up to an hour. Click Sync now to try right away."),
+            "Efter ett fel väntar Synka allt längre mellan försöken, upp till en timme.",
+            "After an error Synka waits longer between attempts, up to an hour."),
         _ => null,
     };
 

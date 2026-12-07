@@ -77,7 +77,10 @@ public sealed record StatusInfo(
     List<HeldDeleteInfo>? HeldDeletes,
     IReadOnlyList<AccountInfo>? Accounts = null,
     List<FailedItemInfo>? Failed = null,
-    List<string>? OfflineProjects = null);
+    List<string>? OfflineProjects = null,
+    bool Checking = false,
+    long? NextCheckMs = null,
+    long? LastCheckMs = null);
 
 /// <summary>One project in the hub tree.</summary>
 public sealed record ProjectInfo(string Id, string Name, bool Subscribed, string? LocalPath);

@@ -1490,6 +1490,8 @@ impl Engine {
                 return;
             }
         }
+        // The window shows that a check runs (`status.checking`).
+        self.publish();
         let me = self.clone();
         tokio::spawn(async move {
             let r = me.poll_project(pid).await;
@@ -4318,8 +4320,9 @@ impl Engine {
             .filter(|a| a.signed_in)
             .map(|a| a.provider)
             .collect();
-        // Which signed-in provider each project belongs to (the offline retry counts only theirs).
-        let project_providers: HashMap<Pid, Provider> = if lost {
+        // Which signed-in provider each project belongs to (the offline retry and the next
+        // check count only theirs).
+        let project_providers: HashMap<Pid, Provider> = if signed_in {
             self.ctx
                 .store
                 .projects()
@@ -4330,8 +4333,32 @@ impl Engine {
         } else {
             HashMap::new()
         };
-        let (state, text, error, transfers, offline_projects) = {
+        let (
+            state,
+            text,
+            error,
+            transfers,
+            offline_projects,
+            checking,
+            next_check_ms,
+            last_check_ms,
+        ) = {
             let mut st = self.st();
+            let checking = !st.polling.is_empty();
+            let next_check_ms = {
+                let now = Instant::now();
+                st.next_due
+                    .iter()
+                    .filter(|(pid, _)| !st.polling.contains(pid))
+                    .filter(|(pid, _)| {
+                        project_providers
+                            .get(pid)
+                            .is_some_and(|p| signed.contains(p))
+                    })
+                    .map(|(_, due)| due.saturating_duration_since(now).as_millis() as i64)
+                    .min()
+                    .map(|left| now_ms() + left)
+            };
             st.last_status = Some(Instant::now());
             let mut transfers: Vec<Transfer> = st.transfers.values().cloned().collect();
             transfers.extend(upload::active_transfers());
@@ -4407,7 +4434,16 @@ impl Engine {
             };
             let mut asleep: Vec<String> = st.asleep.values().cloned().collect();
             asleep.sort();
-            (state, text, st.last_error.clone(), transfers, asleep)
+            (
+                state,
+                text,
+                st.last_error.clone(),
+                transfers,
+                asleep,
+                checking,
+                next_check_ms,
+                st.last_ok_ms,
+            )
         };
         self.ctx.ui.send(UiMsg::Status(Status {
             user,
@@ -4421,6 +4457,9 @@ impl Engine {
             held_deletes,
             failed: failed_items,
             offline_projects,
+            checking,
+            next_check_ms,
+            last_check_ms,
             local_bytes: self.st().local_bytes,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
             accounts,
