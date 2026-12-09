@@ -65,6 +65,23 @@ fn make_interaxo(f: &mut Fixture) {
     p.meta = None;
     f.ctx.store.upsert_project(&p).unwrap();
     move_to_service(f, p);
+    make_flat(f);
+}
+
+/// A StreamBIM or Interaxo project is flat: its directory is the root folder (the fixture's
+/// "Project Files" row), so the fixture's folder is the project directory itself.
+fn make_flat(f: &mut Fixture) {
+    let root = f.p.root_id().to_string();
+    assert_ne!(root, PROJECT_ROOT_ID);
+    f.ctx.store.delete_item(f.p.pid, PROJECT_ROOT_ID).unwrap();
+    f.ctx
+        .store
+        .upsert_item(&row(&f.p, &root, None, &f.p.name, Kind::ProjectRoot))
+        .unwrap();
+    if f.dir != f.pdir {
+        std::fs::remove_dir(&f.dir).unwrap();
+        f.dir = f.pdir.clone();
+    }
 }
 
 /// Moves the fixture's project folder to where its new provider keeps it
@@ -513,6 +530,22 @@ fn a_folder_made_here_in_an_interaxo_project_stays_local() {
 }
 
 #[test]
+fn a_file_directly_in_a_flat_project_directory_is_uploaded_to_the_root_folder() {
+    let mut f = fixture("flat-toplevel");
+    make_interaxo(&mut f);
+    let file = f.pdir.join("lös fil.pdf");
+    std::fs::write(&file, b"x").unwrap();
+    process_local(&f.ctx, vec![file]);
+    let kids = f.ctx.store.children(f.p.pid, "co.ROOT").unwrap();
+    assert_eq!(
+        kids.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+        vec!["lös fil.pdf"],
+        "a row in the root folder, not a warning that it stays local"
+    );
+    assert_eq!(due(&f).len(), 1, "its upload is queued");
+}
+
+#[test]
 fn a_rename_the_provider_refuses_keeps_the_local_name_and_queues_nothing_more() {
     let mut f = fixture("interaxo-rename");
     make_interaxo(&mut f);
@@ -526,7 +559,7 @@ fn a_rename_the_provider_refuses_keeps_the_local_name_and_queues_nothing_more() 
         &f.p,
         Kind::File,
         "I1",
-        &["Project Files".to_string(), "b.txt".to_string()],
+        &["b.txt".to_string()],
         &mut w,
     );
     assert_eq!(
@@ -760,6 +793,7 @@ fn interaxo_loopback(f: &mut Fixture, origin: &str) {
     );
     f.ctx.store.upsert_project(&p).unwrap();
     move_to_service(f, p);
+    make_flat(f);
     interaxo_signed_in(f);
     let ctx = Arc::get_mut(&mut f.ctx).unwrap();
     ctx.interaxo_api = crate::http::Api::for_test(origin, std::time::Duration::from_secs(5));

@@ -217,8 +217,12 @@ async fn setup(tag: &str) -> Sb {
             .to_string(),
     );
     let pid = f.ctx.store.upsert_project(&p).unwrap();
+    p.pid = pid;
+    // The project directory is StreamBIM's root folder "0".
+    let root = row(&p, "0", None, "Bygge", Kind::ProjectRoot);
+    f.ctx.store.upsert_item(&root).unwrap();
+    f.ctx.store.set_populated(pid, "0", true).unwrap();
     let opened = [
-        ("0", PROJECT_ROOT_ID, "Dokument"),
         ("1", "0", "Mapp 1"),
         ("2", "0", "Mapp 2"),
         ("3", "0", "Mapp 3"),

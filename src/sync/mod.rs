@@ -670,10 +670,12 @@ impl Engine {
                 me.schedule_refresh(pid, id);
             }
             me.publish();
-            // The project directory used to be "Project Files" itself; now it holds the top
-            // folders. Rebuilding is the safe way over: unsynced work is saved first.
+            // The project's rows are of an earlier shape (`Store::old_layout`): an ACC project
+            // directory that was "Project Files" itself, or a StreamBIM/Interaxo root folder as
+            // "Dokument" below the project directory. Rebuilding is the safe way over: unsynced
+            // work is saved first.
             for project_id in relayout {
-                info!("bygger om {project_id} med toppmappar");
+                info!("bygger om {project_id} i den nya mappstrukturen");
                 me.clone().reset(Some(project_id), None).await;
             }
         });
@@ -1762,11 +1764,22 @@ impl Engine {
         let started = Instant::now();
         // Local-only folders (temporary "local-" ids, not yet created in ACC) have nothing
         // to list remotely; asking would fail the whole walk with HTTP 400.
-        let folders: Vec<Item> = db(&self.ctx, move |s| s.populated_folders(pid))
-            .await?
-            .into_iter()
-            .filter(|f| !is_local_id(&f.id) && f.local_state != LocalState::New)
-            .collect();
+        // A flat project's directory is the provider's root folder: listed like any folder.
+        let root = p.flat().then(|| p.root_id().to_string());
+        let folders: Vec<Item> = db(&self.ctx, move |s| {
+            let mut folders = s.populated_folders(pid)?;
+            if let Some(root) = root.and_then(|id| s.item(pid, &id).transpose()) {
+                let root = root?;
+                if root.populated {
+                    folders.insert(0, root);
+                }
+            }
+            Ok(folders)
+        })
+        .await?
+        .into_iter()
+        .filter(|f| !is_local_id(&f.id) && f.local_state != LocalState::New)
+        .collect();
         if let Some(delta) = self.since_poll(p, &folders, started).await? {
             return Ok((delta, true, 0, WalkKind::Since));
         }
@@ -2164,6 +2177,10 @@ impl Engine {
                 };
                 match ph::decode_identity(&req.identity) {
                     Some((Kind::Folder, pid, id)) => self.touch_at(pid, Spot::Folder(id)),
+                    // A flat project's directory is a provider folder too.
+                    Some((Kind::ProjectRoot, pid, id)) if id != PROJECT_ROOT_ID => {
+                        self.touch_at(pid, Spot::Folder(id))
+                    }
                     Some((_, pid, _)) => self.touch(pid),
                     None => {}
                 }
@@ -2380,7 +2397,7 @@ impl Engine {
             });
         }
         let item = item.ok_or_else(|| anyhow!("okänd mapp"))?;
-        if item.kind == Kind::ProjectRoot {
+        if item.kind == Kind::ProjectRoot && !proj.flat() {
             // Ours, not an ACC folder: its children are the top folders.
             let p2 = proj.clone();
             db(&self.ctx, move |s| {
@@ -2391,7 +2408,8 @@ impl Engine {
             })
             .await?;
         }
-        let needs_fetch = item.kind != Kind::ProjectRoot
+        // A flat project's directory is the root folder (not ours: its id is the provider's).
+        let needs_fetch = (item.kind != Kind::ProjectRoot || item.id != PROJECT_ROOT_ID)
             && !item.populated
             && (proj.change_source != ChangeSourceKind::DesktopSync || kids_empty);
         if needs_fetch {
@@ -5525,7 +5543,7 @@ fn remember_free_up_scope_roots(
             );
         }
     }
-    for top in &project.tops {
+    for top in project.top_dirs() {
         safe &= remember_free_up_directory(
             directories,
             project_dir.join(sanitize_name(&top.name)),
@@ -6112,7 +6130,7 @@ fn reverted_projects(ctx: &Ctx) -> Vec<Project> {
         .projects()
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| p.enabled && !ctx.store.old_layout(p.pid).unwrap_or(true))
+        .filter(|p| p.enabled && !ctx.store.old_layout(p).unwrap_or(true))
         .filter(|p| plain_dir(&project_dir(&ctx.paths.sync_root, p)) && !shares_project_dir(ctx, p))
         .collect()
 }
@@ -6415,7 +6433,7 @@ fn mfa_timer(
 fn ensure_provider_dirs(ctx: &Ctx, provider: Provider) -> Result<Vec<Pid>> {
     let mut pids = Vec::new();
     for p in ctx.store.projects()? {
-        if p.enabled && p.provider == provider && !ctx.store.old_layout(p.pid)? {
+        if p.enabled && p.provider == provider && !ctx.store.old_layout(&p)? {
             if let Err(e) = ensure_project_dirs(ctx, &p) {
                 warn!("kunde inte skapa mappar för {}: {e:#}", p.name);
             }
@@ -6432,7 +6450,7 @@ fn ensure_all_dirs(ctx: &Ctx) -> Result<(Vec<Pid>, Vec<String>)> {
     let mut relayout = Vec::new();
     for p in ctx.store.projects()? {
         if p.enabled {
-            if ctx.store.old_layout(p.pid)? {
+            if ctx.store.old_layout(&p)? {
                 relayout.push(p.project_id.clone());
                 continue;
             }
@@ -6450,6 +6468,10 @@ fn ensure_all_dirs(ctx: &Ctx) -> Result<(Vec<Pid>, Vec<String>)> {
 /// every other child goes. Nothing is deleted while the top folders are unknown.
 fn top_rows(store: &Store, p: &Project) -> Result<(Vec<Item>, Vec<String>)> {
     let mut ups = Vec::new();
+    if p.flat() {
+        // The project directory is the root folder itself: there are no top-folder rows.
+        return Ok((ups, Vec::new()));
+    }
     for t in &p.tops {
         let row = match store.item(p.pid, &t.id)? {
             Some(r)
@@ -6508,7 +6530,7 @@ fn top_rows(store: &Store, p: &Project) -> Result<(Vec<Item>, Vec<String>)> {
 /// folder the delta deletes stays deleted (the next top-folder refresh settles it).
 fn merge_tops(store: &Store, p: &Project, delta: &mut Delta) -> Result<()> {
     let (ups, dels) = top_rows(store, p)?;
-    for t in &p.tops {
+    for t in p.top_dirs() {
         if delta.deletes.contains(&t.id) {
             continue;
         }
@@ -8412,7 +8434,12 @@ fn process_local_with_info(
     let _guard = local_lock();
     let mut w = Work::default();
     let projects = match ctx.store.projects() {
-        Ok(p) => p,
+        // Rows of an earlier shape do not describe the disk: such a project waits for its
+        // rebuild, like its polls do.
+        Ok(p) => p
+            .into_iter()
+            .filter(|p| !ctx.store.old_layout(p).unwrap_or(true))
+            .collect::<Vec<_>>(),
         Err(_) => return w,
     };
     let mut seen = HashSet::new();
@@ -8465,7 +8492,7 @@ fn process_local_with_info(
         if !ok {
             continue;
         }
-        if parent != p.root_id() {
+        if parent != PROJECT_ROOT_ID {
             w.active.insert((p.pid, parent.clone()));
         }
         let info = match placeholder_info(&path) {
@@ -8688,7 +8715,10 @@ fn not_synced_here(ctx: &Ctx, p: &Project, path: &Path) {
 fn scan_populated(ctx: &Ctx) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let projects = ctx.store.projects().unwrap_or_default();
-    for p in projects.iter().filter(|p| p.enabled) {
+    for p in projects
+        .iter()
+        .filter(|p| p.enabled && !ctx.store.old_layout(p).unwrap_or(true))
+    {
         let mut stack = vec![(
             project_dir(&ctx.paths.sync_root, p),
             p.root_id().to_string(),
@@ -9062,6 +9092,7 @@ fn handle_rename(ctx: &Ctx, req: &RenameReq) -> Work {
         return w;
     }
     if matches!(&target, Target::Within(rest) if rest.len() == 1)
+        && !p.flat()
         && at_item_path(ctx, &p, &id, &req.path)
     {
         let _ = cb::ack_rename(&req.keys, STATUS_CLOUD_FILE_ACCESS_DENIED);
@@ -9253,8 +9284,7 @@ fn reconcile(ctx: &Ctx) -> Work {
         .filter(|p| p.enabled)
     {
         let pdir = project_dir(&ctx.paths.sync_root, &p);
-        if !pdir.is_dir() || project_resetting(p.pid) || ctx.store.old_layout(p.pid).unwrap_or(true)
-        {
+        if !pdir.is_dir() || project_resetting(p.pid) || ctx.store.old_layout(&p).unwrap_or(true) {
             continue;
         }
         // Placeholders found on disk by the item they carry, and the rows that were looked for.
@@ -9331,7 +9361,10 @@ fn reconcile(ctx: &Ctx) -> Work {
                 continue;
             };
             match rel_components(&ctx.paths.sync_root, path) {
-                Some(comps) if comps.len() > PROJECT_DEPTH + 1 && project_matches(&p, &comps) => {
+                Some(comps)
+                    if comps.len() > PROJECT_DEPTH + usize::from(!p.flat())
+                        && project_matches(&p, &comps) =>
+                {
                     info!("{}: {} flyttades medan motorn var stoppad", p.name, it.name);
                     record_local_rename(ctx, &p, it.kind, &it.id, &comps[PROJECT_DEPTH..], &mut w);
                 }
@@ -12325,6 +12358,61 @@ pub(crate) mod tests {
         };
         merge_tops(&f.ctx.store, &f.p, &mut gone).unwrap();
         assert!(gone.upserts.is_empty());
+    }
+
+    #[test]
+    fn streambim_projects_from_before_flat_projects_are_rebuilt_not_polled() {
+        let f = fixture("flat-relayout");
+        let mut sb = f.p.clone();
+        sb.provider = Provider::StreamBim;
+        sb.hub_id = "streambim:app".into();
+        sb.project_id = "streambim:app:7".into();
+        sb.tops = vec![TopFolder {
+            id: "0".into(),
+            name: "Dokument".into(),
+        }];
+        sb.pid = f.ctx.store.upsert_project(&sb).unwrap();
+        assert_eq!(
+            sb.root_id(),
+            "0",
+            "the project directory is StreamBIM's root folder"
+        );
+        // The earlier shape: our own project directory, with the root folder as "Dokument".
+        f.ctx
+            .store
+            .upsert_item(&row(&sb, PROJECT_ROOT_ID, None, "Bygge", Kind::ProjectRoot))
+            .unwrap();
+        f.ctx
+            .store
+            .upsert_item(&row(
+                &sb,
+                "0",
+                Some(PROJECT_ROOT_ID),
+                "Dokument",
+                Kind::Folder,
+            ))
+            .unwrap();
+        let (pids, relayout) = ensure_all_dirs(&f.ctx).unwrap();
+        assert_eq!(pids, vec![f.p.pid]);
+        assert_eq!(relayout, vec!["streambim:app:7".to_string()]);
+        // Until then its folder is not read against rows that no longer describe it.
+        let dokument = project_dir(&f.ctx.paths.sync_root, &sb).join("Dokument");
+        std::fs::create_dir_all(&dokument).unwrap();
+        std::fs::write(dokument.join("ny.pdf"), b"x").unwrap();
+        let w = process_local(&f.ctx, vec![dokument.join("ny.pdf"), dokument.clone()]);
+        assert!(!w.enqueued && jobs(&f).is_empty());
+        assert!(scan_populated(&f.ctx)
+            .iter()
+            .all(|path| !path.starts_with(&dokument)));
+        // Rebuilt, the root folder is the project directory, and the project is polled.
+        f.ctx.store.reset_project(sb.pid).unwrap();
+        f.ctx
+            .store
+            .upsert_item(&row(&sb, "0", None, "Bygge", Kind::ProjectRoot))
+            .unwrap();
+        let (pids, relayout) = ensure_all_dirs(&f.ctx).unwrap();
+        assert_eq!(pids, vec![f.p.pid, sb.pid]);
+        assert!(relayout.is_empty());
     }
 
     #[test]

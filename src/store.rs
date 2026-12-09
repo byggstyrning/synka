@@ -527,17 +527,19 @@ impl Store {
         Ok(())
     }
 
-    /// True when the project's rows use the layout from before top folders: its root row is
-    /// an ACC folder (the project directory was "Project Files").
-    pub fn old_layout(&self, pid: Pid) -> Result<bool> {
+    /// True when the project's rows use an earlier layout: its root row is not the project
+    /// directory `p.root_id()` names. An ACC project from before top folders has an ACC folder
+    /// there (the project directory was "Project Files"); a StreamBIM or Interaxo project from
+    /// before flat projects has `PROJECT_ROOT_ID`, with the root folder as "Dokument" below it.
+    pub fn old_layout(&self, p: &Project) -> Result<bool> {
         let c = self.conn()?;
         let ids = collect(
             &c,
             "SELECT id FROM item WHERE pid = ?1 AND kind = 2",
-            params![pid],
+            params![p.pid],
             |r| r.get::<_, String>(0),
         )?;
-        Ok(ids.iter().any(|id| id != PROJECT_ROOT_ID))
+        Ok(ids.iter().any(|id| id != p.root_id()))
     }
 
     /// Drop the feed cursor: the next poll enumerates the project from scratch (rows stay).
@@ -2240,7 +2242,9 @@ mod tests {
         // v3: the project's top folders are unknown and its rows use the old layout (its
         // root row is an ACC folder), so the engine rebuilds it.
         assert!(store.project(1).unwrap().unwrap().tops.is_empty());
-        assert!(store.old_layout(1).unwrap());
+        assert!(store
+            .old_layout(&store.project(1).unwrap().unwrap())
+            .unwrap());
         let tops = vec![TopFolder {
             id: "co.R".into(),
             name: "Project Files".into(),
@@ -2251,7 +2255,9 @@ mod tests {
         store
             .upsert_item(&item(1, PROJECT_ROOT_ID, None, "Proj", Kind::ProjectRoot))
             .unwrap();
-        assert!(!store.old_layout(1).unwrap());
+        assert!(!store
+            .old_layout(&store.project(1).unwrap().unwrap())
+            .unwrap());
         store
             .upsert_item(&item(
                 1,

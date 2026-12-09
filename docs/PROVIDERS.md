@@ -15,7 +15,8 @@ the facts the code relies on are repeated in the provider sections below.
 
 ## Layout and ids
 
-The on-disk layout is `<sync root>\<service>\<hub>\<project>\<top folder>\…`. The service
+The on-disk layout is `<sync root>\<service>\<hub>\<project>\…`: an ACC project folder holds
+its top folders, a StreamBIM or Interaxo project folder is the root folder itself. The service
 folder is `Forma` (ACC), `StreamBIM` or `Interaxo`. The hub folder is the ACC hub's name, the
 StreamBIM server (`Europe` for `app`, the region title, or the custom host) or the Interaxo
 community. A provider only decides what its hubs, projects and top folders are.
@@ -26,12 +27,15 @@ community. A provider only decides what its hubs, projects and top folders are.
   (`streambim.example.com`), so `streambim:app` is unchanged from the single-account version.
 - **Project ids** (`project.project_id`, unique in SQLite) are globally unique strings. ACC keeps
   `b.…`. Others: `streambim:<account key>:<projectId>` and `interaxo:<community_id>:<room_id>`.
-- **Hub names** of non-ACC providers carry the provider so they cannot collide with an ACC
-  account folder: `StreamBIM` (region `app`, the default; unchanged so existing folders stay),
+- **Hub names** (`project.hub_name`, as stored) of non-ACC providers: `StreamBIM` (region `app`),
   `StreamBIM <Region title>` (e.g. `StreamBIM Japan`), `StreamBIM (<host>)` for a custom address,
-  `Interaxo – <community name>`.
-- **Top folders**: non-ACC projects have exactly one top folder named `Dokument`, whose id is
-  the provider's root folder id (StreamBIM `0`, Interaxo `room.content.root_id`).
+  `Interaxo – <community name>`. The hub folder on disk is named by `hub_label` instead (see the
+  layout above): the StreamBIM server, or the Interaxo community without the prefix.
+- **Top folders**: non-ACC projects have exactly one top folder, the provider's root folder
+  (StreamBIM `0`, Interaxo `room.content.root_id`), and are flat (`Project::flat`): that folder
+  is the project folder itself, not a folder inside it. Its row is the project's `ProjectRoot`
+  with the root folder's id, so listings, uploads and moves use the provider's ids unchanged,
+  and files can sit directly in the project folder. (The name `Dokument` in `tops` is unused.)
 - **Item ids** are provider-native strings, unique per project, which is all the store needs
   (`PRIMARY KEY(pid, id)`): StreamBIM folder ids as the server gives them (`"7"`, root `"0"`)
   and document ids with a `d` prefix (`"d1002"`, because folders and documents are numbered

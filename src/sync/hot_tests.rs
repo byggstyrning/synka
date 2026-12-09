@@ -109,13 +109,8 @@ async fn setup(tag: &str) -> Sb {
             .to_string(),
     );
     p.pid = f.ctx.store.upsert_project(&p).unwrap();
-    let mut folders = vec![row(
-        &p,
-        "0",
-        Some(PROJECT_ROOT_ID),
-        "Dokument",
-        Kind::Folder,
-    )];
+    // The project directory is StreamBIM's root folder "0".
+    let mut folders = vec![row(&p, "0", None, "Bygge", Kind::ProjectRoot)];
     for i in 1..=FOLDERS {
         folders.push(row(
             &p,

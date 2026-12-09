@@ -77,14 +77,19 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
 
 1. **Own sync root**, never another product's. Id `synka!<b64(user id)>!<SID>!User`, path
    `%USERPROFILE%\Synka` (movable in Settings: a move is a full rebuild, `sync/relocate.rs`).
-   Layout `Synka\<service>\<hub>\<Project>\<top folder>\…`, one service folder per provider
+   Layout `Synka\<service>\<hub>\<Project>\…`, one service folder per provider
    so projects of different services never share a folder: `Forma\<ACC hub>`,
    `StreamBIM\<server>` (Europe, Sweden, Australia, SPF, … or the custom host) and
    `Interaxo\<community>` (`sync::PROJECT_DEPTH` = 3). Service and hub folders are local-only
-   `Kind::Hub` placeholders (a service folder's id is `service:<provider>`). The project folder
-   is ours (id `PROJECT_ROOT_ID`) and holds the project's top folders, "Project Files" or, for a
-   user with partial access, each highest folder they reach
-   (`topFolders?projectFilesOnly=true`). Both products can run side by side.
+   `Kind::Hub` placeholders (a service folder's id is `service:<provider>`). An ACC project
+   folder is ours (id `PROJECT_ROOT_ID`) and holds the project's top folders, "Project Files"
+   or, for a user with partial access, each highest folder they reach
+   (`topFolders?projectFilesOnly=true`); nothing new can sit directly in it. A StreamBIM or
+   Interaxo project folder is the provider's root folder itself (`Project::flat`, its id the
+   root folder's), so files and folders directly in it sync. Rows of an earlier shape (an ACC
+   folder as the project folder, or a StreamBIM/Interaxo root folder below `PROJECT_ROOT_ID`)
+   make `Store::old_layout` true, and the engine rebuilds such a project (unsynced work is
+   saved first). Both products can run side by side.
 2. **Auth: own APS public-client app** "Synka" (Desktop/Mobile/SPA type,
    Authorization Code + PKCE, no secret), callback `http://localhost:47863/`, scopes
    `data:read data:write data:create user-profile:read`. The APS app must be renamed "Synka"

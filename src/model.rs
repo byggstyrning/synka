@@ -17,8 +17,9 @@ pub const LINEAGE_URN_PREFIX: &str = "dm.lineage:";
 pub enum Kind {
     /// Local-only grouping directory for a hub (account) under the sync root.
     Hub = 1,
-    /// The project directory. A local container, not an ACC folder (id `PROJECT_ROOT_ID`):
-    /// its children are the project's top folders (`Project::tops`).
+    /// The project directory. ACC: a local container, not an ACC folder (id `PROJECT_ROOT_ID`),
+    /// whose children are the project's top folders (`Project::tops`). StreamBIM and Interaxo:
+    /// the provider's root folder itself (`Project::flat`).
     ProjectRoot = 2,
     Folder = 3,
     File = 4,
@@ -167,9 +168,25 @@ impl Project {
     pub fn lineage_urn(&self, id: &str) -> String {
         format!("urn:adsk.{}:{}{}", self.urn_ns, LINEAGE_URN_PREFIX, id)
     }
-    /// The project directory's item id (`PROJECT_ROOT_ID`).
+    /// The project directory is the provider's one root folder (StreamBIM, Interaxo), not a
+    /// container for top folders (ACC): its id is that folder's, and files can sit directly in it.
+    pub fn flat(&self) -> bool {
+        self.provider != Provider::Acc
+    }
+    /// The project directory's item id: `PROJECT_ROOT_ID`, or the root folder's id when `flat`.
     pub fn root_id(&self) -> &str {
-        PROJECT_ROOT_ID
+        match self.tops.first() {
+            Some(t) if self.flat() => &t.id,
+            _ => PROJECT_ROOT_ID,
+        }
+    }
+    /// The top folders shown as folders in the project directory: none when it is `flat`.
+    pub fn top_dirs(&self) -> &[TopFolder] {
+        if self.flat() {
+            &[]
+        } else {
+            &self.tops
+        }
     }
     /// The top folder with this id, if it is one.
     pub fn top(&self, id: &str) -> Option<&TopFolder> {
