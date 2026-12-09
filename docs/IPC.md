@@ -67,8 +67,8 @@ engine answers `{"type":"ack","id":<id>,"ok":true}` or `{"type":"ack","id":<id>,
 | `sign_in_progress` | `provider`, `account` (StreamBIM key or null), `state` (`browser`\|`mfa_required`\|`signed_in`\|`failed`\|`cancelled`), `error` (Swedish text or null) |
 | `streambim_regions` | `regions` `[{subdomain, title, is_default}]` |
 | `aps_client_id_validation` | `request_id`, `state` (`testing`\|`saved`\|`failed`\|`cancelled`), `error` (safe text or null). Recent per-request outcomes replay on hello/reconnect |
-| `activity` | `items` `[{ts_ms, kind, name, project, detail}]` newest first, at most 200. `kind`: `download`,`upload`,`new_version`,`rename`,`move`,`delete`,`conflict`,`error`,`unsupported` (ACC rejected a file type and will not retry),`remote_change`,`free_up`,`reset`,`restore`,`lock`,`unlock` (Explorer verbs Lås / Lås upp). Sent in full on `hello`, then as `activity_item` |
-| `activity_item` | `item` = one item as above, i.e. `{"type":"activity_item","item":{ts_ms,kind,name,project,detail}}` |
+| `activity` | `items` `[{ts_ms, kind, name, project, detail, path?}]` (`path`: absolute place on disk, the file or folder, or the project folder for a project-wide event; left out when unknown) newest first, at most 200. `kind`: `download`,`upload`,`new_version`,`rename`,`move`,`delete`,`conflict`,`error`,`unsupported` (ACC rejected a file type and will not retry),`remote_change`,`free_up`,`reset`,`restore`,`lock`,`unlock` (Explorer verbs Lås / Lås upp). Sent in full on `hello`, then as `activity_item` |
+| `activity_item` | `item` = one item as above, i.e. `{"type":"activity_item","item":{ts_ms,kind,name,project,detail,path?}}` |
 | `notify` | `title`, `body`, `severity` (`info`\|`warning`\|`error`) — UI shows an InfoBar |
 | `update` | `available` bool, `version` or null, `error` or null, `installing` bool |
 | `ack` | see above |

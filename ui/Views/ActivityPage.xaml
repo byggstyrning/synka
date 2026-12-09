@@ -146,12 +146,41 @@
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="local:ActivityRow">
-                        <Grid Padding="0,10" ColumnSpacing="14">
+                        <Grid Padding="0,10" ColumnSpacing="14"
+                              Background="Transparent"
+                              DoubleTapped="OnActivityDoubleTapped">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <!-- Right-click: the same actions, and the path to copy. -->
+                            <Grid.ContextFlyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem Text="{loc:T Sv='Öppna', En='Open'}"
+                                                    Visibility="{x:Bind OpenVisibility}"
+                                                    Click="OnOpenActivity">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE8E5;" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="{loc:T Sv='Visa i mappen', En='Show in folder'}"
+                                                    Visibility="{x:Bind ShowVisibility}"
+                                                    Click="OnShowActivity">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE838;" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="{loc:T Sv='Kopiera sökvägen', En='Copy path'}"
+                                                    Visibility="{x:Bind PathVisibility}"
+                                                    Click="OnCopyActivityPath">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE8C8;" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Grid.ContextFlyout>
                             <!-- One glyph, in the colour of its kind: errors red, conflicts amber.
                                  Three icons with theme brushes rather than one brush set in code,
                                  so the colours follow the chosen theme. -->
@@ -173,23 +202,13 @@
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2"
                                         ToolTipService.ToolTip="{x:Bind RowToolTip}">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Border Visibility="{x:Bind FileTypeVisibility}"
-                                            Height="22" Padding="4,0"
-                                            CornerRadius="4" BorderThickness="1"
-                                            BorderBrush="{ThemeResource TextFillColorSecondaryBrush}"
-                                            VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="3"
-                                                    VerticalAlignment="Center">
-                                            <FontIcon Glyph="{x:Bind FileTypeGlyph}"
-                                                      FontFamily="{StaticResource SymbolThemeFontFamily}"
-                                                      FontSize="16"
-                                                      AutomationProperties.Name="{x:Bind FileTypeDescription}"
-                                                      ToolTipService.ToolTip="{x:Bind FileTypeDescription}" />
-                                            <TextBlock Text="{x:Bind FileTypeLabel}"
-                                                       FontSize="10" FontWeight="SemiBold"
-                                                       VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Border>
+                                    <!-- The icon Explorer shows for the file type (or a folder). -->
+                                    <Image Source="{x:Bind Icon}"
+                                           Visibility="{x:Bind IconVisibility}"
+                                           Width="20" Height="20"
+                                           VerticalAlignment="Center"
+                                           AutomationProperties.Name="{x:Bind FileTypeDescription}"
+                                           ToolTipService.ToolTip="{x:Bind FileTypeDescription}" />
                                     <TextBlock Text="{x:Bind Name}"
                                                Style="{StaticResource BodyStrongTextBlockStyle}"
                                                TextTrimming="CharacterEllipsis" />
@@ -205,7 +224,27 @@
                                                      Padding="0" />
                                 </StackPanel>
                             </StackPanel>
-                            <TextBlock Grid.Column="2"
+                            <!-- What can be done with it: open it, or show it in its folder. -->
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
+                                        VerticalAlignment="Center">
+                                <Button Visibility="{x:Bind OpenVisibility}"
+                                        Click="OnOpenActivity"
+                                        Background="Transparent" BorderThickness="0"
+                                        Padding="8,6"
+                                        AutomationProperties.Name="{x:Bind OpenLabel}"
+                                        ToolTipService.ToolTip="{loc:T Sv='Öppna', En='Open'}">
+                                    <FontIcon Glyph="&#xE8E5;" FontSize="14" />
+                                </Button>
+                                <Button Visibility="{x:Bind ShowVisibility}"
+                                        Click="OnShowActivity"
+                                        Background="Transparent" BorderThickness="0"
+                                        Padding="8,6"
+                                        AutomationProperties.Name="{x:Bind ShowLabel}"
+                                        ToolTipService.ToolTip="{loc:T Sv='Visa i mappen', En='Show in folder'}">
+                                    <FontIcon Glyph="&#xE838;" FontSize="14" />
+                                </Button>
+                            </StackPanel>
+                            <TextBlock Grid.Column="3"
                                        Text="{x:Bind RelativeTime, Mode=OneWay}"
                                        ToolTipService.ToolTip="{x:Bind AbsoluteTime}"
                                        VerticalAlignment="Center"

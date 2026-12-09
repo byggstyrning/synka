@@ -1649,11 +1649,12 @@ impl Engine {
         if count > 0 {
             let from = p.provider.label();
             info!("{}: {count} ändringar från {from}", p.name);
-            self.ctx.ui.activity(
+            self.ctx.ui.activity_at(
                 "remote_change",
                 &format!("{count} ändringar från {from}"),
                 &p.name,
                 &names,
+                Some(&project_dir(&self.ctx.paths.sync_root, &p)),
             );
             self.after_work(work);
         }
@@ -2721,7 +2722,10 @@ impl Engine {
             s.set_base_if_unset_at_tip(pid, &id_owned, rv)
         })
         .await?;
-        self.ctx.ui.activity("download", &item.name, &proj.name, "");
+        let at = item_path(&self.ctx, &proj, id);
+        self.ctx
+            .ui
+            .activity_at("download", &item.name, &proj.name, "", at.as_deref());
         Ok(())
     }
 
@@ -3795,7 +3799,12 @@ impl Engine {
             set.name,
             p.provider.label()
         );
-        self.ctx.ui.activity("reset", &set.name, &p.name, "");
+        let at = path
+            .clone()
+            .unwrap_or_else(|| project_dir(&self.ctx.paths.sync_root, &p));
+        self.ctx
+            .ui
+            .activity_at("reset", &set.name, &p.name, "", Some(&at));
         self.schedule_now(p.pid);
         self.touch(p.pid);
         self.publish();
@@ -4042,9 +4051,13 @@ impl Engine {
             match tokio::task::spawn_blocking(move || restore_held(&ctx, &p2)).await {
                 Ok(Ok(n)) => {
                     info!("{}: {n} borttagna objekt återställda", p.name);
-                    self.ctx
-                        .ui
-                        .activity("restore", &format!("{n} objekt"), &p.name, "");
+                    self.ctx.ui.activity_at(
+                        "restore",
+                        &format!("{n} objekt"),
+                        &p.name,
+                        "",
+                        Some(&project_dir(&self.ctx.paths.sync_root, &p)),
+                    );
                 }
                 Ok(Err(e)) => warn!("kunde inte återställa borttagningar: {e:#}"),
                 Err(e) => warn!("återställning avbröts: {e}"),
@@ -7997,7 +8010,8 @@ pub(crate) fn conflict_rename(
     )?;
     w.enqueued = true;
     w.touched.insert(p.pid);
-    ctx.ui.activity("conflict", &name, &p.name, &cname);
+    ctx.ui
+        .activity_at("conflict", &name, &p.name, &cname, Some(&dest));
     ctx.ui.send(UiMsg::notify(
         Severity::Warning,
         format!("{name} ändrades både här och i ACC. Din version sparades som \"{cname}\"."),
@@ -8862,7 +8876,9 @@ fn queue_remote_delete(ctx: &Ctx, p: &Project, id: &str, w: &mut Work) {
         .is_ok()
     {
         w.enqueued = true;
-        ctx.ui.activity("delete", &item.name, &p.name, "");
+        let at = item_path(ctx, p, id);
+        ctx.ui
+            .activity_at("delete", &item.name, &p.name, "", at.as_deref());
     }
     w.touched.insert(p.pid);
     hold_mass_deletes(ctx, p);
@@ -9231,7 +9247,9 @@ fn record_local_rename(
             w.enqueued = true;
             let kind = if moved { "move" } else { "rename" };
             let detail = format!("från {}", item.name);
-            ctx.ui.activity(kind, &new_name, &p.name, &detail);
+            let at = item_path(ctx, p, &id);
+            ctx.ui
+                .activity_at(kind, &new_name, &p.name, &detail, at.as_deref());
         }
     }
     if retry_new_type {

@@ -88,6 +88,7 @@ fn activity(index: usize) -> UiMsg {
         name: format!("file-{index}.rvt"),
         project: "Isolated resilience project".into(),
         detail: String::new(),
+        path: String::new(),
     })
 }
 

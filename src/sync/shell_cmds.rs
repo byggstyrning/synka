@@ -216,6 +216,7 @@ impl Engine {
         let ctx = self.ctx.clone();
         let (pid, id) = (p.pid, it.id.clone());
         let locked = locked_by.is_some();
+        let at = path.clone();
         let saved = blocking(move || -> Result<()> {
             ctx.store.set_locked_by(pid, &id, locked_by.as_deref())?;
             if !locked {
@@ -231,7 +232,9 @@ impl Engine {
             tracing::warn!("kunde inte spara låsstatus: {e:#}");
         }
         let kind = if locked { "lock" } else { "unlock" };
-        self.ctx.ui.activity(kind, &it.name, &p.name, "");
+        self.ctx
+            .ui
+            .activity_at(kind, &it.name, &p.name, "", Some(&at));
     }
 
     async fn web_link(&self, p: &Project, it: &Item) -> Result<String> {

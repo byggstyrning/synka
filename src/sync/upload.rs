@@ -496,8 +496,13 @@ pub(crate) fn handle_failure(ctx: &CtxRef, job: &OutboxJob, err: &anyhow::Error)
             .flatten()
             .map(|p| p.name)
             .unwrap_or_default();
-        ctx.ui
-            .activity("unsupported", &describe(job), &project, &msg);
+        ctx.ui.activity_at(
+            "unsupported",
+            &describe(job),
+            &project,
+            &msg,
+            job_path(job).as_deref(),
+        );
         ctx.ui.send(UiMsg::notify(
             Severity::Info,
             format!("Kunde inte synkronisera {}: {msg}", describe(job)),
@@ -520,7 +525,13 @@ pub(crate) fn handle_failure(ctx: &CtxRef, job: &OutboxJob, err: &anyhow::Error)
             .flatten()
             .map(|p| p.name)
             .unwrap_or_default();
-        ctx.ui.activity("error", &describe(job), &project, &msg);
+        ctx.ui.activity_at(
+            "error",
+            &describe(job),
+            &project,
+            &msg,
+            job_path(job).as_deref(),
+        );
         notify(
             ctx,
             format!("Kunde inte synkronisera {}: {msg}", describe(job)),
@@ -542,6 +553,15 @@ pub(crate) fn handle_failure(ctx: &CtxRef, job: &OutboxJob, err: &anyhow::Error)
 
 fn notify(ctx: &CtxRef, body: String) {
     ctx.ui.send(UiMsg::notify(Severity::Error, body));
+}
+
+/// The local path a job is about, when its payload names one.
+fn job_path(job: &OutboxJob) -> Option<PathBuf> {
+    serde_json::from_str::<Value>(&job.payload)
+        .ok()?
+        .get("path")?
+        .as_str()
+        .map(PathBuf::from)
 }
 
 fn describe(job: &OutboxJob) -> String {
@@ -1487,7 +1507,7 @@ async fn upload(ctx: &CtxRef, job: &OutboxJob) -> anyhow::Result<Step> {
         );
         return retry_changed_upload(ctx, job, &row.id, &path);
     }
-    ctx.ui.activity(kind, &loc.name, &p.name, "");
+    ctx.ui.activity_at(kind, &loc.name, &p.name, "", Some(&path));
     drop(tracked);
     Ok(Step::Done)
 }

@@ -147,7 +147,8 @@ public sealed record ApsClientIdValidationInfo(string? RequestId, string? State,
 /// One line of the activity list. <c>kind</c> is read as an open set: kinds the
 /// window does not know (newer engines add some) are shown as a plain event.
 /// </summary>
-public sealed record ActivityItem(long TsMs, string? Kind, string? Name, string? Project, string? Detail);
+/// <summary>One activity event. <c>Path</c>: where it is on disk (the file or folder, or the project folder), when known.</summary>
+public sealed record ActivityItem(long TsMs, string? Kind, string? Name, string? Project, string? Detail, string? Path = null);
 
 /// <summary>The whole activity list, newest first, as sent on `hello`.</summary>
 public sealed record ActivityList(List<ActivityItem>? Items);

@@ -354,6 +354,10 @@ pub struct ActivityItem {
     pub name: String,
     pub project: String,
     pub detail: String,
+    /// Where it is on disk (absolute): the file or folder, or the project folder for a
+    /// project-wide event. Left out when there is no such place.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 /// Hubs with their projects; the bool is "subscribed".
@@ -534,12 +538,25 @@ impl UiSender {
 
     /// Append an activity item (cheap: one message, ring buffer kept by the hub).
     pub fn activity(&self, kind: &'static str, name: &str, project: &str, detail: &str) {
+        self.activity_at(kind, name, project, detail, None);
+    }
+
+    /// `activity` with the place on disk the item is about (see `ActivityItem::path`).
+    pub fn activity_at(
+        &self,
+        kind: &'static str,
+        name: &str,
+        project: &str,
+        detail: &str,
+        path: Option<&std::path::Path>,
+    ) {
         self.send(UiMsg::Activity(ActivityItem {
             ts_ms: now_ms(),
             kind,
             name: name.to_string(),
             project: project.to_string(),
             detail: detail.to_string(),
+            path: path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         }));
     }
 }

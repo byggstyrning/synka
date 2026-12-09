@@ -1666,11 +1666,15 @@ mod tests {
                 name: format!("f{i}"),
                 project: "P".into(),
                 detail: String::new(),
+                path: if i == 0 { r"C:\Synka0".into() } else { String::new() },
             }));
         }
         let v: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(v["type"], "activity_item");
         assert_eq!(v["item"]["name"], "f0");
+        assert_eq!(v["item"]["path"], r"C:\Synka0", "the place on disk, when known");
+        let v: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert!(v["item"].get("path").is_none(), "left out when there is none");
         // The ring keeps the newest 200, newest first.
         let snap = hub.snapshot();
         let act: Value = serde_json::from_str(snap.last().unwrap()).unwrap();

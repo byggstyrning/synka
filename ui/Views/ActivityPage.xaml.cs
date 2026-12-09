@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using Synka.Services;
 using Microsoft.UI.Dispatching;
@@ -49,13 +51,50 @@ public sealed class ActivityRow : INotifyPropertyChanged
 
     public string FailureToolTip => FailureDetail.Length == 0 ? string.Empty : Join("\n", Name, Item.Project, FailureDetail);
 
-    public string FileTypeLabel => Fmt.FileTypeLabel(Item.Name);
+    public string FileTypeDescription => IsFolder ? Lang.T("Mapp", "Folder") : Fmt.FileTypeDescription(Item.Name);
 
-    public string FileTypeGlyph => Fmt.FileTypeGlyph(Item.Name);
+    /// <summary>Events about a whole project or a folder: they get the folder icon, and "Open" opens the folder.</summary>
+    private bool IsFolder => Item.Kind is "reset" or "remote_change" or "restore" or "free_up" or "held"
+        || (!string.IsNullOrEmpty(Item.Path) && Directory.Exists(Item.Path));
 
-    public string FileTypeDescription => Fmt.FileTypeDescription(Item.Name);
+    /// <summary>The icon Explorer shows for this file type or folder; none for a list of files.</summary>
+    public ImageSource? Icon => IsFolder
+        ? ShellIcons.Folder()
+        : HasFileName ? ShellIcons.File(Item.Name ?? System.IO.Path.GetFileName(Item.Path) ?? string.Empty) : null;
 
-    public Visibility FileTypeVisibility => FileTypeLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    private bool HasFileName => !string.IsNullOrWhiteSpace(Item.Name) && System.IO.Path.HasExtension(Item.Name)
+        || !string.IsNullOrEmpty(Item.Path);
+
+    public Visibility IconVisibility => Icon is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The file or folder is there: "Open" opens it (a cloud file downloads first).</summary>
+    public bool CanOpen => Item.Kind != "delete" && !string.IsNullOrEmpty(Item.Path)
+        && (File.Exists(Item.Path) || Directory.Exists(Item.Path));
+
+    /// <summary>The folder that holds it is there: "Show in folder" opens Explorer at it.</summary>
+    public bool CanShow => ShowTarget is not null;
+
+    /// <summary>What Explorer opens for "Show in folder": the item selected, or its folder when it is gone.</summary>
+    public (string Folder, string? Select)? ShowTarget
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(Item.Path)) return null;
+            var parent = System.IO.Path.GetDirectoryName(Item.Path);
+            if (CanOpen && parent is not null) return (parent, Item.Path);
+            return parent is not null && Directory.Exists(parent) ? (parent, null) : null;
+        }
+    }
+
+    public Visibility OpenVisibility => CanOpen ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility ShowVisibility => CanShow ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility PathVisibility => string.IsNullOrEmpty(Item.Path) ? Visibility.Collapsed : Visibility.Visible;
+
+    public string OpenLabel => Lang.T($"Öppna {Name}", $"Open {Name}");
+
+    public string ShowLabel => Lang.T($"Visa {Name} i mappen", $"Show {Name} in its folder");
 
     public Visibility HelpVisibility =>
         ErrorDisplay.TryUnsupportedFileType(Item.Detail, out _) ? Visibility.Visible : Visibility.Collapsed;
@@ -460,6 +499,53 @@ public sealed partial class ActivityPage : Page
                 Lang.T("Det gick inte att ersätta med molnversionen", "Could not replace with the cloud version"),
                 ErrorDisplay.FriendlyDetail(ack.Error),
                 InfoBarSeverity.Error);
+        }
+    }
+
+    private static ActivityRow? ActivityRowOf(object sender) => (sender as FrameworkElement)?.DataContext as ActivityRow;
+
+    /// <summary>Opens the file with its app (a cloud file downloads first), or the folder in Explorer.</summary>
+    private void OnOpenActivity(object sender, RoutedEventArgs e)
+    {
+        if (ActivityRowOf(sender) is not { CanOpen: true } row) return;
+        var path = row.Item.Path!;
+        Launch(Directory.Exists(path)
+            ? new ProcessStartInfo("explorer.exe", Quote(path))
+            : new ProcessStartInfo(path) { UseShellExecute = true },
+            Lang.T("Det gick inte att öppna", "Could not open"), row.Name);
+    }
+
+    /// <summary>Opens Explorer at the item's folder, with the item selected while it is there.</summary>
+    private void OnShowActivity(object sender, RoutedEventArgs e)
+    {
+        if (ActivityRowOf(sender)?.ShowTarget is not { } target) return;
+        var args = target.Select is { } select ? "/select," + Quote(select) : Quote(target.Folder);
+        Launch(new ProcessStartInfo("explorer.exe", args),
+            Lang.T("Mappen gick inte att öppna", "The folder could not be opened"), target.Folder);
+    }
+
+    private void OnCopyActivityPath(object sender, RoutedEventArgs e)
+    {
+        if (ActivityRowOf(sender)?.Item.Path is not { Length: > 0 } path) return;
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(path);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+    }
+
+    /// <summary>Double-click opens, like in Explorer.</summary>
+    private void OnActivityDoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => OnOpenActivity(sender, e);
+
+    private static string Quote(string path) => "\"" + path + "\"";
+
+    private static void Launch(ProcessStartInfo start, string title, string? what)
+    {
+        try
+        {
+            using var _ = Process.Start(start);
+        }
+        catch (Exception ex)
+        {
+            MainWindow.Instance?.ShowMessage(title, ErrorDisplay.FriendlyDetail($"{what}: {ex.Message}"), InfoBarSeverity.Warning);
         }
     }
 
