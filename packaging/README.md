@@ -4,8 +4,11 @@ Synka ships as a sideloaded, self-signed MSIX, plus a zip that a recipient doubl
 Releases are published on this repository's GitHub releases (the repository is public) and,
 once the listing is approved, on Autodesk's Design and Make Marketplace (`docs/MARKETPLACE.md`).
 Byggstyrning's staff can also install and update through BoomerHubb, from the release channel
-`VilhelmH-git/Synka-releases`, or from the OneDrive share. There is no in-app update channel
-unless `update_channel` is set. The package has two processes:
+`VilhelmH-git/Synka-releases`, or from the OneDrive share. The app checks this repository's
+latest GitHub release once a day: a release must carry the signed `Synka_<ver>.0_x64.msix` as an
+asset of its own (next to the zip) for the in-app update to find it, signed with one of the
+certificates in `SIGNING_CERTS_DER` (`FastADC.cer`, and `FastADC-03F6.cer` for the key that signs
+releases until then). `update_channel` "off" in settings.json turns the check off. The package has two processes:
 
 | Process | What | Lifetime |
 |---|---|---|
@@ -115,7 +118,7 @@ accept an update signed with the new key.
 > **Later, if wanted: a certificate with another name.** The package Publisher and the signing
 > certificate stay `CN=FastADC` for now. Create a new trusted certificate (for example
 > `CN=Byggstyrning`), distribute it to every recipient, then change the Publisher in
-> `ui/Package.appxmanifest`, `PACKAGE_PUBLISHER` / `SIGNING_CERT_DER` in the updater,
+> `ui/Package.appxmanifest`, `PACKAGE_PUBLISHER` / `SIGNING_CERTS_DER` in the updater,
 > `-PublisherCN` in `build_msix.ps1`, the checks in `release.yml` and `new_release.ps1`, and the
 > `.cer` file. A Publisher change is another new package identity: uninstall and reinstall
 > again on every machine.
@@ -202,7 +205,8 @@ engine and MSIX locally, then publishes the same signed package, certificate and
 on this (public) source repository and on the release channel
 `VilhelmH-git/Synka-releases`, then points the `synka` entry of the BoomerHubb catalog
 (`VilhelmH-git/catalog`) at it. The release gate and the catalog step
-are in claude-kit (`toolselease-scan`, `tools\catalog`), cloned beside this repository or named
+are in claude-kit (`tools
+elease-scan`, `tools\catalog`), cloned beside this repository or named
 by `CLAUDE_KIT`; the script stops before the version bump when either is missing, or when `gh`
 cannot write to the channel.
 

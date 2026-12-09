@@ -125,8 +125,8 @@ use tokio::time::{sleep_until, Instant};
 use tracing::{debug, error, info, warn};
 
 pub(crate) const APP_NAME: &str = "Synka";
-/// Shown instead of an update check when `Config::update_channel` is empty (updates are off).
-pub(crate) const UPDATES_OFF: &str = "Uppdateringskontrollen är avstängd. Nya versioner av Synka delas via den interna OneDrive-mappen.";
+/// Shown instead of an update check when `Config::update_channel` is "off".
+pub(crate) const UPDATES_OFF: &str = "Uppdateringskontrollen är avstängd (update_channel \"off\" i settings.json). Nya versioner av Synka installeras från sin zip.";
 const ACTIVE_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// A project the user is not working in is checked this often, whether the computer is in use
 /// or not. The app says so (`QUIET_POLL` is the "var 15:e minut" of the overview and settings);
@@ -431,7 +431,7 @@ impl Engine {
             restart_pending: false,
         };
 
-        if !self.ctx.cfg.update_channel.trim().is_empty() {
+        if self.ctx.cfg.update_source().is_some() {
             self.st().update_due = Some(Instant::now() + Duration::from_secs(60));
         }
         if self.ctx.any_signed_in() {
@@ -4068,7 +4068,7 @@ impl Engine {
     }
 
     fn check_updates(self: &Arc<Self>, manual: bool) {
-        if self.ctx.cfg.update_channel.trim().is_empty() {
+        if self.ctx.cfg.update_source().is_none() {
             if manual {
                 self.ctx.ui.send(UiMsg::Update {
                     available: false,
@@ -4081,7 +4081,8 @@ impl Engine {
         }
         let me = self.clone();
         tokio::spawn(async move {
-            let r = update::check(me.ctx.api.client(), &me.ctx.cfg.update_channel).await;
+            let channel = me.ctx.cfg.update_source().unwrap_or_default();
+            let r = update::check(me.ctx.api.client(), channel).await;
             match r {
                 Ok(Some(info)) => {
                     info!("uppdatering {} finns", info.version);
@@ -4091,6 +4092,9 @@ impl Engine {
                         error: None,
                         installing: false,
                     });
+                    if !manual {
+                        notice_update(&me.ctx, &info.version);
+                    }
                     let mut st = me.st();
                     st.pending_update = Some(info);
                     if me.ctx.cfg_now().auto_update && st.auto_install_at.is_none() {
@@ -4183,7 +4187,7 @@ impl Engine {
     }
 
     async fn install_update(self: Arc<Self>, manual: bool) {
-        if self.ctx.cfg.update_channel.trim().is_empty() {
+        if self.ctx.cfg.update_source().is_none() {
             let mut st = self.st();
             st.pending_update = None;
             st.auto_install_at = None;
@@ -4198,7 +4202,8 @@ impl Engine {
         }
         // Re-read the channel just before installation. A release can be withdrawn
         // after the daily check, and a cached URL must not install it later.
-        let info = match update::check(self.ctx.api.client(), &self.ctx.cfg.update_channel).await {
+        let channel = self.ctx.cfg.update_source().unwrap_or_default();
+        let info = match update::check(self.ctx.api.client(), channel).await {
             Ok(Some(i)) => i,
             Ok(None) => {
                 let mut st = self.st();
@@ -4601,7 +4606,7 @@ impl Engine {
             aps_client_id: s.explicit_client_id_override().map(str::to_string),
             aps_client_id_override_supported: true,
             aps_client_id_validation_supported: true,
-            update_channel_configured: !s.update_channel.trim().is_empty(),
+            update_channel_configured: s.update_source().is_some(),
             providers: self
                 .ctx
                 .offered_providers()
@@ -5877,6 +5882,28 @@ fn open_path(path: &Path) {
             SW_SHOWNORMAL,
         );
     }
+}
+
+/// kv key: the version the user was last told about by a Windows notification.
+const UPDATE_NOTICED_KEY: &str = "update_noticed";
+
+/// A Windows notification for a newer version, once per version, and only while no window is
+/// open (an open window shows the update itself). The tray shows it (`UiMsg::UpdateNotice`).
+fn notice_update(ctx: &Ctx, version: &str) {
+    if ctx.ui.hub.client_count() > 0 {
+        return;
+    }
+    let noticed = ctx.store.kv_get(UPDATE_NOTICED_KEY).ok().flatten();
+    if noticed.as_deref() == Some(version) {
+        return;
+    }
+    if let Err(e) = ctx.store.kv_set(UPDATE_NOTICED_KEY, Some(version)) {
+        warn!("kunde inte spara uppdateringsnotisen: {e:#}");
+        return;
+    }
+    ctx.ui.send(UiMsg::UpdateNotice {
+        version: version.to_string(),
+    });
 }
 
 // ---------------------------------------------------------------------- naming

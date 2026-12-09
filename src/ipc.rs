@@ -301,6 +301,8 @@ impl IpcHub {
                 }
                 self.emit(&json!({ "type": "activity_item", "item": item }));
             }
+            // A Windows notification for when no window is open; a window shows `update`.
+            UiMsg::UpdateNotice { .. } => {}
         }
     }
 
@@ -1699,7 +1701,7 @@ mod tests {
                 log_level: config.log_level.clone(),
                 start_at_login: false,
                 auto_update: config.auto_update,
-                update_channel_configured: !config.update_channel.trim().is_empty(),
+                update_channel_configured: config.update_source().is_some(),
                 sync_root: r"C:\Synka".into(),
                 client_id_configured: config.client_id_configured(),
                 aps_client_id: config.explicit_client_id_override().map(str::to_string),

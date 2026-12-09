@@ -386,6 +386,11 @@ pub enum UiMsg {
     },
     Settings(SettingsView),
     Activity(ActivityItem),
+    /// A newer version was found by the daily check while no window is open: the tray shows a
+    /// Windows notification with an "Uppdatera" button (once per version, see `Engine`).
+    UpdateNotice {
+        version: String,
+    },
     /// Sign-in progress of one provider (of one StreamBIM account, when `account` is set):
     /// browser | mfa_required | signed_in | failed | cancelled.
     SignInProgress {
@@ -556,7 +561,9 @@ impl UiSender {
             name: name.to_string(),
             project: project.to_string(),
             detail: detail.to_string(),
-            path: path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            path: path
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         }));
     }
 }

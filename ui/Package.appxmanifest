@@ -31,6 +31,15 @@
         <!-- Required for the splash image to be shown at all. -->
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
+      <Extensions>
+        <!-- synka:install-update, the Uppdatera button of the engine's update notification:
+             the window asks the engine to install the update it found (App.xaml.cs). -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="synka">
+            <uap:DisplayName>Synka</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
     </Application>
     <Application Id="Engine" Executable="engine\synka-engine.exe" EntryPoint="Windows.FullTrustApplication">
       <!-- Windows associates this Cloud Files extension with the Engine app identity. -->

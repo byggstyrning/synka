@@ -88,16 +88,38 @@ async fn feed_is_only_tried_when_explicitly_enabled() {
 }
 
 #[test]
-fn default_config_has_updates_and_feed_off() {
-    let cfg = crate::config::Config::default();
+fn default_config_checks_synkas_releases_and_has_the_feed_off() {
+    let mut cfg = crate::config::Config::default();
     assert!(cfg.update_channel.trim().is_empty());
+    assert_eq!(
+        cfg.update_source(),
+        Some(crate::config::DEFAULT_UPDATE_CHANNEL)
+    );
     assert!(!cfg.auto_update);
     assert!(!cfg.desktop_sync_feed);
+    for (channel, source) in [
+        ("off", None),
+        (" OFF ", None),
+        ("example/other", Some("example/other")),
+        ("  ", Some(crate::config::DEFAULT_UPDATE_CHANNEL)),
+    ] {
+        cfg.update_channel = channel.into();
+        assert_eq!(cfg.update_source(), source, "{channel:?}");
+    }
+}
+
+/// A fixture whose settings.json turns the update check off.
+fn updates_off(tag: &str) -> crate::sync::tests::Fixture {
+    let mut f = fixture(tag);
+    let ctx = Arc::get_mut(&mut f.ctx).unwrap();
+    ctx.cfg.update_channel = "off".into();
+    ctx.settings.get_mut().unwrap().update_channel = "off".into();
+    f
 }
 
 #[tokio::test]
 async fn updates_off_reports_only_on_manual_check_and_never_installs() {
-    let f = fixture("updates-off");
+    let f = updates_off("updates-off");
     let engine = Engine::new(f.ctx.clone());
 
     engine.check_updates(false);
@@ -119,17 +141,44 @@ async fn updates_off_reports_only_on_manual_check_and_never_installs() {
 }
 
 #[test]
-fn settings_report_update_channel_not_configured() {
-    let f = fixture("updates-settings");
-    let engine = Engine::new(f.ctx.clone());
-    engine.publish_settings();
-    let flags: Vec<bool> = f
-        ._rx
-        .try_iter()
-        .filter_map(|m| match m {
-            UiMsg::Settings(v) => Some(v.update_channel_configured),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(flags, vec![false]);
+fn settings_report_whether_updates_are_checked() {
+    for (f, configured) in [
+        (fixture("updates-settings"), true),
+        (updates_off("updates-settings-off"), false),
+    ] {
+        let engine = Engine::new(f.ctx.clone());
+        engine.publish_settings();
+        let flags: Vec<bool> = f
+            ._rx
+            .try_iter()
+            .filter_map(|m| match m {
+                UiMsg::Settings(v) => Some(v.update_channel_configured),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, vec![configured]);
+    }
+}
+
+#[test]
+fn a_new_version_is_noticed_once() {
+    let f = fixture("update-notice");
+    let notices = |f: &crate::sync::tests::Fixture| {
+        f._rx
+            .try_iter()
+            .filter_map(|m| match m {
+                UiMsg::UpdateNotice { version } => Some(version),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    crate::sync::notice_update(&f.ctx, "0.4.0");
+    crate::sync::notice_update(&f.ctx, "0.4.0");
+    assert_eq!(notices(&f), vec!["0.4.0".to_string()], "once per version");
+    crate::sync::notice_update(&f.ctx, "0.4.1");
+    assert_eq!(
+        notices(&f),
+        vec!["0.4.1".to_string()],
+        "and again for the next one"
+    );
 }

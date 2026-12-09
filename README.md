@@ -35,7 +35,9 @@ Swedish UI by default, English toggle.
   of the region you sign in to, the region list and the S3 storage they hand out links for) or
   Interaxo (its sign-in service and API hosts). The ACC-only build contacts Autodesk alone.
   Synka has no telemetry. Privacy policy: [docs/PRIVACY.md](docs/PRIVACY.md).
-- The update check is off by default (`update_channel` is empty). Releases are published on this
+- Synka checks this repository's GitHub releases once a day and, when a newer version is out,
+  shows a Windows notification with an Uppdatera button (`update_channel` "off" in settings.json
+  turns the check off). Releases are published on this
   repository's [GitHub releases](https://github.com/byggstyrning/synka/releases) and, once the
   listing is approved, on Autodesk's Design and Make Marketplace. Byggstyrning's own staff can
   also install and update through BoomerHubb (release channel `VilhelmH-git/Synka-releases`) or

@@ -787,7 +787,33 @@ public sealed partial class MainWindow : Window
         UpdateToast.Visibility = Visibility.Collapsed;
     }
 
-    private async void OnUpdateToastUpdate(object sender, RoutedEventArgs args)
+    private void OnUpdateToastUpdate(object sender, RoutedEventArgs args) => StartInstall();
+
+    /// <summary>
+    /// Uppdatera in the Windows notification: install as soon as the engine is connected
+    /// (a window opened by the notification connects first). The banner shows the progress.
+    /// </summary>
+    public void InstallUpdateWhenConnected()
+    {
+        var engine = EngineClient.Instance;
+        if (engine.IsConnected)
+        {
+            StartInstall();
+            return;
+        }
+        _installRequested = true;
+        RefreshUpdateToast();
+        PropertyChangedEventHandler? waiting = null;
+        waiting = (_, e) =>
+        {
+            if (e.PropertyName != nameof(EngineClient.IsConnected) || !engine.IsConnected) return;
+            engine.PropertyChanged -= waiting;
+            DispatcherQueue.TryEnqueue(StartInstall);
+        };
+        engine.PropertyChanged += waiting;
+    }
+
+    private async void StartInstall()
     {
         _installRequested = true;
         RefreshUpdateToast();

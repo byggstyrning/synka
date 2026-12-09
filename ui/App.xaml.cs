@@ -67,8 +67,23 @@ public partial class App : Application
         }
 
         _ = EngineClient.Instance.StartAsync();
+        if (AsksToInstallUpdate(AppInstance.GetCurrent().GetActivatedEventArgs()))
+        {
+            main.InstallUpdateWhenConnected();
+        }
         main.OfferDesktopShortcutIfNeeded();
     }
+
+    /// <summary>
+    /// The Uppdatera button of the engine's update notification opens <c>synka:install-update</c>.
+    /// Only the update the engine finds in Synka's own release channel is installed, and only
+    /// after its signature checks out, so the link asks for nothing a user could not ask for here.
+    /// </summary>
+    private static bool AsksToInstallUpdate(AppActivationArguments? args) =>
+        args?.Kind == ExtendedActivationKind.Protocol
+        && args.Data is Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs protocol
+        && string.Equals(protocol.Uri?.Scheme, "synka", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(protocol.Uri?.AbsolutePath.Trim('/'), "install-update", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// True when another Synka window is open and has been handed this start.
@@ -104,7 +119,15 @@ public partial class App : Application
     {
         if (Window is MainWindow window)
         {
-            window.DispatcherQueue.TryEnqueue(window.BringToFront);
+            var install = AsksToInstallUpdate(args);
+            window.DispatcherQueue.TryEnqueue(() =>
+            {
+                window.BringToFront();
+                if (install)
+                {
+                    window.InstallUpdateWhenConnected();
+                }
+            });
         }
     }
 }

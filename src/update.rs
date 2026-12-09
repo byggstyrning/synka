@@ -1,7 +1,6 @@
-//! In-app updater. It is OFF unless `update_channel` (cfg.update_channel, "owner/repo") is set;
-//! the default is empty, and then the engine makes no network request for updates. Staff
-//! update from the internal OneDrive share (see packaging/share_release.ps1 and the delivery
-//! README). When a channel is set: GET https://api.github.com/repos/{owner}/{repo}/releases/latest
+//! In-app updater. The channel is `Config::update_source`: this project's GitHub releases unless
+//! settings.json names another "owner/repo", or "off" (then the engine makes no network request
+//! for updates). GET https://api.github.com/repos/{owner}/{repo}/releases/latest
 //! (User-Agent required), pick the exact package asset for tag "vX.Y.Z", compare it with
 //! CARGO_PKG_VERSION (semver). Install: stream to a unique temporary MSIX,
 //! verify its Authenticode signer and manifest identity/version, then
@@ -22,7 +21,12 @@ const UA: &str = concat!("synka/", env!("CARGO_PKG_VERSION"));
 const PACKAGE_NAME: &str = "Byggstyrning.Synka";
 // TODO(cert): stays CN=FastADC until a new trusted signing certificate exists; see packaging/README.md.
 const PACKAGE_PUBLISHER: &str = "CN=FastADC";
-const SIGNING_CERT_DER: &[u8] = include_bytes!("../packaging/FastADC.cer");
+/// The certificates a release may be signed with: the current release key, and the key that
+/// signs the releases until that one is in use (thumbprint 03F6B767…). Both are CN=FastADC.
+const SIGNING_CERTS_DER: [&[u8]; 2] = [
+    include_bytes!("../packaging/FastADC.cer"),
+    include_bytes!("../packaging/FastADC-03F6.cer"),
+];
 
 #[derive(Clone)]
 pub struct UpdateInfo {
@@ -162,10 +166,17 @@ pub async fn install(http: &reqwest::Client, u: &UpdateInfo) -> Result<()> {
         .to_str()
         .ok_or_else(|| anyhow!("update download path is not valid Unicode"))?
         .replace('\'', "''");
-    let cert_hash = Sha256::digest(SIGNING_CERT_DER)
+    let cert_hashes = SIGNING_CERTS_DER
         .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<String>();
+        .map(|der| {
+            let hex = Sha256::digest(der)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>();
+            format!("'{hex}'")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let expected_version = format!("{version}.0");
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         use std::os::windows::process::CommandExt;
@@ -181,7 +192,7 @@ if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) {{ thro
 $sha = [Security.Cryptography.SHA256]::Create()
 try {{ $actualCertHash = [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '') }}
 finally {{ $sha.Dispose() }}
-if ($actualCertHash -ne '{cert_hash}') {{ throw 'The update signer is not the trusted Synka release certificate.' }}
+if (@({cert_hashes}) -notcontains $actualCertHash) {{ throw 'The update signer is not a trusted Synka release certificate.' }}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($path)
 try {{
@@ -251,6 +262,17 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn both_release_certificates_are_trusted() {
+        assert_eq!(SIGNING_CERTS_DER.len(), 2);
+        assert!(SIGNING_CERTS_DER.iter().all(|der| der.len() > 100));
+        assert_ne!(
+            Sha256::digest(SIGNING_CERTS_DER[0]),
+            Sha256::digest(SIGNING_CERTS_DER[1]),
+            "two different keys"
+        );
     }
 
     #[test]

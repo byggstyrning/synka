@@ -103,7 +103,7 @@ fn settings_summary(config: &crate::config::Config) -> serde_json::Value {
         "poll_active_secs": config.poll_active_secs,
         "log_level": config.log_level,
         "auto_update": config.auto_update,
-        "update_channel_configured": !config.update_channel.trim().is_empty(),
+        "update_channel_configured": config.update_source().is_some(),
         "desktop_sync_feed": config.desktop_sync_feed,
         "interaxo_enabled": config.interaxo_enabled,
         "custom_sync_root": config.sync_root.is_some(),

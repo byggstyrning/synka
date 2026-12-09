@@ -219,11 +219,17 @@ These pin down details the table above left open. The engine implements them as 
   way as on disk.
 - **`update`.** Sent for every check, not only when an update exists: `available` false with
   `error` null means no update, `error` set means the check failed (or, with `available` true,
-  that installing failed). `installing` is true while the package is handed to Windows. With
-  `update_channel` set and `auto_update` on (default off), the engine installs a found update by
-  itself once nothing is syncing and no window is connected; Windows restarts the engine afterwards.
-  With no `update_channel` (the default) the engine never checks: `check_updates` and
+  that installing failed). `installing` is true while the package is handed to Windows. The engine
+  checks this project's GitHub releases once a day (`update_channel` empty, the default) or the
+  "owner/repo" that `update_channel` names. With `auto_update` on (default off) it installs a found
+  update by itself once nothing is syncing and no window is connected; Windows restarts the engine
+  afterwards. With `update_channel` "off" the engine never checks: `check_updates` and
   `install_update` answer with `update`, `available` false and an `error` text saying that updates are off.
+- **Update notification.** When the daily check finds a version and no window is connected, the
+  tray shows one Windows notification for that version (never again for it): "Synka X finns" with
+  the buttons Uppdatera and Inte nu. Uppdatera opens `synka:install-update`: the window opens and
+  sends `install_update` once it is connected. The engine installs only the release it finds in its
+  own channel, and only an MSIX signed by one of Synka's release certificates.
 - **Mass deletes.** Local deletes wait 15 s before they are sent. When a project's waiting deletes
   reach 25 (a folder counts what it holds; a folder never listed always counts as 25), all of them
   are held (`held_deletes`) until `confirm_deletes`, and the user gets one `notify`.

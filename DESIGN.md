@@ -145,7 +145,8 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
    self-signed `CN=FastADC` for sideload (certificate name kept; see `packaging/README.md`).
    Release flow copied from Koordinatverktyget (bump → tag → build → sign → zip with Install.cmd
    + .cer → GitHub release on this public repository; Byggstyrning's staff also get it through
-   BoomerHubb and the OneDrive share). The in-app updater is off unless `update_channel` is set.
+   BoomerHubb and the OneDrive share). The in-app updater checks this repository's releases once a day (`update_channel` "off" turns it off)
+   and offers a found version in a Windows notification with an Uppdatera button.
    The ACC-only build (`--features acc-only`, `docs/MARKETPLACE.md`) offers ACC alone.
    TODO(owner): a new trusted signing certificate, see `packaging/README.md`.
 10. **No emulation of Autodesk local services.** Synka never binds a named pipe whose name

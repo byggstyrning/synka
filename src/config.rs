@@ -137,8 +137,9 @@ pub struct Config {
     pub poll_active_secs: u64,
     /// Log level filter, e.g. "info" or "synka_engine=debug".
     pub log_level: String,
-    /// Optional GitHub release channel "owner/repo". Empty (default): the engine never checks for
-    /// updates; a new version is installed from its zip (`packaging/README.md`).
+    /// GitHub release channel "owner/repo" the engine checks once a day for a newer version.
+    /// Empty (the default, and what earlier versions saved): `DEFAULT_UPDATE_CHANNEL`. "off": no
+    /// update check and no network request for updates. See `update_source`.
     pub update_channel: String,
     /// Install updates by themselves when nothing is syncing. Only applies with an update_channel.
     pub auto_update: bool,
@@ -205,7 +206,19 @@ fn unprotect_secret(encoded: &str) -> anyhow::Result<String> {
     Ok(String::from_utf8(dpapi_unprotect(&blob)?)?)
 }
 
+/// Where Synka's releases are published (`Config::update_source` when `update_channel` is empty).
+pub const DEFAULT_UPDATE_CHANNEL: &str = "byggstyrning/synka";
+
 impl Config {
+    /// The release channel to check, or None when updates are off (`update_channel` "off").
+    pub fn update_source(&self) -> Option<&str> {
+        match self.update_channel.trim() {
+            "" => Some(DEFAULT_UPDATE_CHANNEL),
+            c if c.eq_ignore_ascii_case("off") => None,
+            c => Some(c),
+        }
+    }
+
     pub fn load(path: &Path) -> Config {
         std::fs::read(path)
             .ok()

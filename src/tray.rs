@@ -55,6 +55,8 @@ const TOASTS_PER_WINDOW: usize = 3;
 /// The packaged engine is Authenticode-signed before packaging so Windows can
 /// retain the user's visibility preference when its versioned install path moves.
 const TRAY_ICON_GUID: u128 = 0x6e1b0f02_70be_4768_a154_f30c67ca1912;
+/// The window's protocol (ui/Package.appxmanifest) for "install the update now".
+const INSTALL_UPDATE_URI: &str = "synka:install-update";
 const ACC_FILE_TYPES_HELP: &str =
     "https://help.autodesk.com/cloudhelp/ENU/Docs-Files/files/files-upload/Supported_Files_Docs.html";
 
@@ -211,6 +213,11 @@ impl Tray {
                     self.notify(&title, &body, severity);
                 }
             }
+            UiMsg::UpdateNotice { version } => {
+                if self.hub.client_count() == 0 {
+                    self.notify_update(&version);
+                }
+            }
             // Projects, updates, settings and activity are shown by the window only.
             UiMsg::Projects { .. }
             | UiMsg::Update { .. }
@@ -283,6 +290,25 @@ impl Tray {
         if let Err(e) = show_toast(&pfn, &title, &body, file_types_help) {
             tracing::debug!("toast: {e}");
             message_box(&title, &body, severity);
+        }
+    }
+
+    /// "Synka X finns" with an Uppdatera button. The button opens `synka:install-update`, which
+    /// the window takes as "install the update now" (ui/App.xaml.cs); the rest of the
+    /// notification opens the window.
+    fn notify_update(&mut self, version: &str) {
+        let title = format!("Synka {version} finns");
+        let body = "Uppdatera nu. Synka startar om, det tar under en minut.";
+        let Some(pfn) = self.paths.package_family_name.clone() else {
+            tracing::info!("{title}: {body}");
+            return;
+        };
+        let actions = format!(
+            "<actions><action content=\"Uppdatera\" arguments=\"{}\" activationType=\"protocol\" /><action content=\"Inte nu\" arguments=\"dismiss\" activationType=\"system\" /></actions>",
+            xml_escape(INSTALL_UPDATE_URI)
+        );
+        if let Err(e) = show_toast_xml(&pfn, &title, body, &actions) {
+            tracing::debug!("toast: {e}");
         }
     }
 
@@ -359,9 +385,6 @@ fn show_toast(
     body: &str,
     file_types_help: bool,
 ) -> windows::core::Result<()> {
-    use windows::core::HSTRING;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     let action = if file_types_help {
         format!(
             "<actions><action content=\"Filtyper i ACC\" arguments=\"{}\" activationType=\"protocol\" /></actions>",
@@ -370,6 +393,14 @@ fn show_toast(
     } else {
         String::new()
     };
+    show_toast_xml(pfn, title, body, &action)
+}
+
+/// A toast with `actions` (an `<actions>` element, or empty) in the name of the window app.
+fn show_toast_xml(pfn: &str, title: &str, body: &str, action: &str) -> windows::core::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     let xml = format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>{action}</toast>",
         xml_escape(title),
