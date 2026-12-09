@@ -1,6 +1,6 @@
 [package]
 name = "synka"
-version = "0.3.29"
+version = "0.3.30"
 edition = "2021"
 description = "Synka: syncs ACC Docs files to a local folder on Windows (Cloud Files API)"
 publish = false
