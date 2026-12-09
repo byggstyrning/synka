@@ -157,7 +157,8 @@ public sealed partial class OverviewPage : Page
         _transferHoldTimer.IsRepeating = false;
         _transferHoldTimer.Tick += OnTransferHoldElapsed;
         _checkTimer = DispatcherQueue.CreateTimer();
-        _checkTimer.Interval = TimeSpan.FromSeconds(1);
+        // Four times a second: the countdown, and the queue's blocks sliding to the sync line.
+        _checkTimer.Interval = TimeSpan.FromMilliseconds(250);
         _checkTimer.IsRepeating = true;
         _checkTimer.Tick += (_, _) => RefreshCheck();
         _signInHintDefault = SignInHint.Text;
@@ -295,15 +296,21 @@ public sealed partial class OverviewPage : Page
         var status = Engine.IsConnected ? Engine.Status : null;
         var show = status is { SignedIn: true } && Engine.IsSignedIn;
         SetVisibility(CheckPanel, show ? Visibility.Visible : Visibility.Collapsed);
+        SetVisibility(SyncNowButton, show ? Visibility.Visible : Visibility.Collapsed);
         if (!show)
         {
             _checkTimer.Stop();
             return;
         }
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         SyncNowButton.IsEnabled = !status!.Checking;
-        SetText(CheckTimerText, CheckTimerLine(status, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        SetText(CheckTimerText, CheckTimerLine(status, nowMs));
         SetText(CheckInfoText, CheckInfoLine(status));
-        var counting = status.NextCheckMs is not null && !status.Checking;
+        RefreshQueue(status.Queue, nowMs);
+        // The queue's blocks move between statuses, so the timer runs while there is a queue.
+        var counting = (status.NextCheckMs is not null && !status.Checking)
+            || status.Queue is { Count: > 0 }
+            || QueueBusy;
         if (counting && _attached && !_checkTimer.IsRunning)
         {
             _checkTimer.Start();

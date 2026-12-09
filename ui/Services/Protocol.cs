@@ -80,7 +80,27 @@ public sealed record StatusInfo(
     List<string>? OfflineProjects = null,
     bool Checking = false,
     long? NextCheckMs = null,
-    long? LastCheckMs = null);
+    long? LastCheckMs = null,
+    List<QueueEntryInfo>? Queue = null);
+
+/// <summary>
+/// One project in the check schedule (docs\IPC.md, `status.queue`). State is
+/// <c>waiting</c>, <c>checking</c> or <c>applying</c>. Changes is what the project's
+/// check is writing while applying, else what its last check found. Newer than the
+/// rest of `status`: an older engine leaves the list out. HubId and Hub name the ACC hub,
+/// StreamBIM server account or Interaxo community; the window shades per hub.
+/// </summary>
+public sealed record QueueEntryInfo(
+    string Project,
+    string? Provider,
+    string? State,
+    long NextMs,
+    long PaceSecs,
+    long? ActiveUntilMs,
+    long? Changes,
+    long? LastMs,
+    string? HubId = null,
+    string? Hub = null);
 
 /// <summary>One project in the hub tree.</summary>
 public sealed record ProjectInfo(string Id, string Name, bool Subscribed, string? LocalPath);

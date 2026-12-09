@@ -89,8 +89,8 @@ pub(crate) use reset::project_resetting;
 use crate::api::syncfeed;
 use crate::api::syncfeed::FeedError;
 use crate::app::{
-    AccountStatus, Ctx, CtxRef, FailedItem, HeldDeletes, HubList, SettingsView, Severity,
-    SignInKey, Status, StreamBimLogin, StreamBimServer, Transfer, TrayCmd, UiMsg,
+    AccountStatus, Ctx, CtxRef, FailedItem, HeldDeletes, HubList, QueueEntry, SettingsView,
+    Severity, SignInKey, Status, StreamBimLogin, StreamBimServer, Transfer, TrayCmd, UiMsg,
 };
 use crate::auth::{UserInfo, INTERAXO_DEFAULT_REDIRECT};
 use crate::cf::callbacks as cb;
@@ -252,6 +252,11 @@ pub(crate) fn local_lock() -> MutexGuard<'static, ()> {
 struct St {
     next_due: HashMap<Pid, Instant>,
     polling: HashSet<Pid>,
+    /// Polls that are writing what they found: the number of changes (`status.queue`).
+    applying: HashMap<Pid, usize>,
+    /// Each project's last good check in this run: when it finished (Unix ms) and the changes
+    /// it applied (`status.queue`).
+    checked: HashMap<Pid, (i64, usize)>,
     /// Placeholder refresh workers; true means a newer change arrived while one was running.
     refreshing: HashMap<(Pid, String), bool>,
     /// Failed local placeholder queries awaiting one delayed inspection per path.
@@ -1508,6 +1513,7 @@ impl Engine {
         {
             let mut st = self.st();
             st.polling.remove(&pid);
+            st.applying.remove(&pid);
             let delay = match r {
                 Ok(asked) => {
                     st.fails.remove(&pid);
@@ -1627,6 +1633,12 @@ impl Engine {
         for u in delta.upserts.iter_mut() {
             u.pid = pid;
         }
+        // The window shows the changes being written (`status.queue`); `finish_poll` clears it.
+        let found = delta.upserts.len() + delta.deletes.len();
+        if found > 0 {
+            self.st().applying.insert(pid, found);
+            self.publish();
+        }
         let ctx = self.ctx.clone();
         let p2 = p.clone();
         let work = tokio::task::spawn_blocking(move || -> Result<(usize, Work, String)> {
@@ -1646,6 +1658,7 @@ impl Engine {
         })
         .await??;
         let (count, work, names) = work;
+        self.st().checked.insert(pid, (now_ms(), count));
         if count > 0 {
             let from = p.provider.label();
             info!("{}: {count} ändringar från {from}", p.name);
@@ -4358,17 +4371,30 @@ impl Engine {
             .collect();
         // Which signed-in provider each project belongs to (the offline retry and the next
         // check count only theirs).
-        let project_providers: HashMap<Pid, Provider> = if signed_in {
+        let project_names: HashMap<Pid, QueueProject> = if signed_in {
             self.ctx
                 .store
                 .projects()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|p| (p.pid, p.provider))
+                .map(|p| {
+                    let q = QueueProject {
+                        provider: p.provider,
+                        name: p.name,
+                        hub_id: p.hub_id,
+                        hub: p.hub_name,
+                    };
+                    (p.pid, q)
+                })
                 .collect()
         } else {
             HashMap::new()
         };
+        let project_providers: HashMap<Pid, Provider> = project_names
+            .iter()
+            .map(|(pid, q)| (*pid, q.provider))
+            .collect();
+        let poll_active_secs = self.ctx.cfg_now().poll_active_secs;
         let (
             state,
             text,
@@ -4378,9 +4404,11 @@ impl Engine {
             checking,
             next_check_ms,
             last_check_ms,
+            queue,
         ) = {
             let mut st = self.st();
             let checking = !st.polling.is_empty();
+            let queue = queue_entries(&st, &project_names, &signed, poll_active_secs);
             let next_check_ms = {
                 let now = Instant::now();
                 st.next_due
@@ -4479,6 +4507,7 @@ impl Engine {
                 checking,
                 next_check_ms,
                 st.last_ok_ms,
+                queue,
             )
         };
         self.ctx.ui.send(UiMsg::Status(Status {
@@ -4499,6 +4528,7 @@ impl Engine {
             local_bytes: self.st().local_bytes,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
             accounts,
+            queue,
         }));
     }
 
@@ -5171,14 +5201,89 @@ fn idle_ms() -> u64 {
 /// A quiet check costs 1–2 requests, so the pace does not stretch with the number of projects:
 /// 100 projects make at most about 13 requests a minute.
 fn interval_secs(poll_active_secs: u64, st: &St, pid: Pid) -> (Duration, bool) {
-    if idle_ms() > IDLE_MS {
-        return (QUIET_POLL, true);
-    }
-    let d = match st.activity.get(&pid).map(|t| t.elapsed()) {
-        Some(e) if e < ACTIVE_WINDOW => Duration::from_secs(poll_active_secs.max(5)),
+    let idle = idle_ms() > IDLE_MS;
+    (pace(poll_active_secs, st.activity.get(&pid), idle), idle)
+}
+
+/// `interval_secs` for a project last active at `activity`, with the computer `idle` or not.
+fn pace(poll_active_secs: u64, activity: Option<&Instant>, idle: bool) -> Duration {
+    match activity.map(|t| t.elapsed()) {
+        Some(e) if !idle && e < ACTIVE_WINDOW => Duration::from_secs(poll_active_secs.max(5)),
         _ => QUIET_POLL,
-    };
-    (d, false)
+    }
+}
+
+/// What `status.queue` says about a project besides its schedule.
+struct QueueProject {
+    provider: Provider,
+    name: String,
+    hub_id: String,
+    hub: String,
+}
+
+/// The `status.queue` entries: every scheduled project of a signed-in provider, by name.
+fn queue_entries(
+    st: &St,
+    projects: &HashMap<Pid, QueueProject>,
+    signed: &[Provider],
+    poll_active_secs: u64,
+) -> Vec<QueueEntry> {
+    queue_entries_at(st, projects, signed, poll_active_secs, idle_ms() > IDLE_MS)
+}
+
+fn queue_entries_at(
+    st: &St,
+    projects: &HashMap<Pid, QueueProject>,
+    signed: &[Provider],
+    poll_active_secs: u64,
+    idle: bool,
+) -> Vec<QueueEntry> {
+    let now = Instant::now();
+    let unix = now_ms();
+    let at = |t: Instant| unix + t.saturating_duration_since(now).as_millis() as i64;
+    let mut out: Vec<QueueEntry> = st
+        .next_due
+        .iter()
+        .filter_map(|(pid, due)| {
+            let q = projects.get(pid)?;
+            let provider = &q.provider;
+            if !signed.contains(provider) {
+                return None;
+            }
+            let activity = st.activity.get(pid);
+            let every = match st.fails.get(pid) {
+                Some(&n) if n > 0 => fail_delay(n, st.offline.contains(provider)),
+                _ => pace(poll_active_secs, activity, idle),
+            };
+            let active_until_ms = activity
+                .map(|t| *t + ACTIVE_WINDOW)
+                .filter(|end| !idle && *end > now)
+                .map(at);
+            let applying = st.applying.get(pid).copied();
+            let state = if applying.is_some() {
+                "applying"
+            } else if st.polling.contains(pid) {
+                "checking"
+            } else {
+                "waiting"
+            };
+            let checked = st.checked.get(pid);
+            Some(QueueEntry {
+                project: q.name.clone(),
+                provider: provider.as_str(),
+                hub_id: q.hub_id.clone(),
+                hub: q.hub.clone(),
+                state,
+                next_ms: at(*due),
+                pace_secs: every.as_secs(),
+                active_until_ms,
+                changes: applying.or(checked.map(|c| c.1)),
+                last_ms: checked.map(|c| c.0),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.project.cmp(&b.project).then(a.provider.cmp(b.provider)));
+    out
 }
 
 /// A project's server is not running. StreamBIM puts an unused project to sleep and answers
@@ -11926,6 +12031,69 @@ pub(crate) mod tests {
             "no network: soon"
         );
         assert_eq!(fail_delay(9, true), m(8));
+    }
+
+    #[test]
+    fn the_queue_shows_each_signed_in_project_and_its_pace() {
+        let now = Instant::now();
+        let mut st = St::default();
+        let q = |provider, name: &str, hub: &str| QueueProject {
+            provider,
+            name: name.into(),
+            hub_id: hub.into(),
+            hub: hub.into(),
+        };
+        let projects: HashMap<Pid, QueueProject> = [
+            (1, q(Provider::StreamBim, "Nobel", "streambim:app")),
+            (2, q(Provider::StreamBim, "Hackathon", "streambim:sweden")),
+            (3, q(Provider::Acc, "Fresenius", "b.1")),
+            (4, q(Provider::StreamBim, "Publika", "streambim:app")),
+        ]
+        .into();
+        for pid in 1..=4 {
+            st.next_due.insert(pid, now + Duration::from_secs(60 * pid as u64));
+        }
+        // Nobel: worked in a minute ago, now writing 3 changes.
+        st.activity.insert(1, now - Duration::from_secs(60));
+        st.polling.insert(1);
+        st.applying.insert(1, 3);
+        // Hackathon: checked, found 2; its last activity is past the window.
+        st.activity.insert(2, now - ACTIVE_WINDOW - Duration::from_secs(1));
+        st.checked.insert(2, (1_700_000_000_000, 2));
+        // Publika: its second failed check in a row.
+        st.fails.insert(4, 2);
+        let q = queue_entries_at(&st, &projects, &[Provider::StreamBim], 30, false);
+        let names: Vec<&str> = q.iter().map(|e| e.project.as_str()).collect();
+        assert_eq!(names, ["Hackathon", "Nobel", "Publika"], "ACC is signed out");
+        let (hack, nobel, publika) = (&q[0], &q[1], &q[2]);
+        assert_eq!(
+            (nobel.state, nobel.changes, nobel.pace_secs),
+            ("applying", Some(3), 30)
+        );
+        assert!(nobel.active_until_ms.is_some());
+        assert_eq!(hack.state, "waiting");
+        assert_eq!(
+            (hack.hub_id.as_str(), nobel.hub_id.as_str()),
+            ("streambim:sweden", "streambim:app"),
+            "regions are told apart"
+        );
+        assert_eq!(hack.pace_secs, 15 * 60);
+        assert_eq!(hack.active_until_ms, None);
+        assert_eq!(
+            (hack.changes, hack.last_ms),
+            (Some(2), Some(1_700_000_000_000))
+        );
+        assert_eq!(publika.pace_secs, 30 * 60, "the failure backoff");
+        assert!(publika.next_ms > hack.next_ms);
+        // An idle computer checks every project at the quiet pace.
+        let idle = queue_entries_at(&st, &projects, &[Provider::StreamBim], 30, true);
+        assert_eq!(idle[1].pace_secs, 15 * 60);
+        assert_eq!(idle[1].active_until_ms, None);
+        let checking = {
+            st.applying.clear();
+            queue_entries_at(&st, &projects, &[Provider::StreamBim], 30, false)
+        };
+        assert_eq!(checking[1].state, "checking");
     }
 
     #[test]

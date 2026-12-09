@@ -30,6 +30,7 @@ internal static class Program
             ("activity_local_paths_with_spaces_are_fully_redacted", ActivityLocalPathsWithSpacesAreFullyRedacted),
             ("provider_messages_parse_and_commands_carry_protocol_fields", ProviderMessagesParseAndCommandsCarryProtocolFields),
             ("providers_without_interaxo_are_not_offered", ProvidersWithoutInteraxoAreNotOffered),
+            ("status_queue_parses", StatusQueueParses),
             ("sign_in_progress_is_forgotten_across_connections", SignInProgressIsForgottenAcrossConnections),
             ("settings_retries_and_cancels_acc_and_interaxo_browser_sign_ins", SettingsRetriesAndCancelsBrowserSignInsPerProvider),
         };
@@ -227,6 +228,33 @@ internal static class Program
         pipes.Engine.Dispose();
         await serving.WaitAsync(IoDeadline);
         return "A status and settings without Interaxo left it out of the offer; an engine without providers offers every provider";
+    }
+
+    /// <summary>
+    /// `status.queue` reaches the window as the engine sends it, and a status from an engine
+    /// without it leaves the queue empty (null), so the Overview draws no lanes.
+    /// </summary>
+    private static async Task<string> StatusQueueParses()
+    {
+        using var pipes = await PipePair.Connect();
+        var client = NewClient();
+        var serving = Serve(client, pipes.Window);
+        await pipes.AckHello();
+
+        await pipes.Writer.WriteLineAsync("""{"type":"status","signed_in":true,"user":null,"state":"synced","queue":[{"project":"Nobel Center","provider":"streambim","state":"applying","next_ms":1700000030000,"pace_secs":30,"active_until_ms":1700000600000,"changes":3,"last_ms":null},{"project":"Publika","provider":"streambim","state":"waiting","next_ms":1700000900000,"pace_secs":900,"active_until_ms":null,"changes":0,"last_ms":1700000000000}]}""");
+        await Until(() => client.Status?.Queue?.Count == 2);
+        var q = client.Status!.Queue!;
+        Require(q[0] is { Project: "Nobel Center", State: "applying", Changes: 3, PaceSecs: 30, LastMs: null },
+            "The applying entry was not read as sent");
+        Require(q[1] is { State: "waiting", NextMs: 1700000900000, ActiveUntilMs: null, LastMs: 1700000000000 },
+            "The waiting entry was not read as sent");
+
+        await pipes.Writer.WriteLineAsync("""{"type":"status","signed_in":true,"user":null,"state":"synced"}""");
+        await Until(() => client.Status?.Queue is null);
+
+        pipes.Engine.Dispose();
+        await serving.WaitAsync(IoDeadline);
+        return "A queue of two projects was read field by field; a status without one left it null";
     }
 
     /// <summary>

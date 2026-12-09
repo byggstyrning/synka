@@ -415,6 +415,7 @@ fn status_json(s: &Status) -> Value {
         "local_bytes": s.local_bytes,
         "engine_version": s.engine_version,
         "accounts": s.accounts.iter().map(account_json).collect::<Vec<Value>>(),
+        "queue": s.queue,
     })
 }
 
@@ -1536,8 +1537,35 @@ mod tests {
                 }),
                 host: None,
             }],
+            queue: vec![crate::app::QueueEntry {
+                project: "Nobel Center".into(),
+                provider: "streambim",
+                hub_id: "streambim:app".into(),
+                hub: "StreamBIM".into(),
+                state: "applying",
+                next_ms: 1_700_000_030_000,
+                pace_secs: 30,
+                active_until_ms: Some(1_700_000_600_000),
+                changes: Some(3),
+                last_ms: None,
+            }],
         };
         let v = status_json(&s);
+        assert_eq!(
+            v["queue"],
+            json!([{
+                "project": "Nobel Center",
+                "provider": "streambim",
+                "hub_id": "streambim:app",
+                "hub": "StreamBIM",
+                "state": "applying",
+                "next_ms": 1_700_000_030_000i64,
+                "pace_secs": 30,
+                "active_until_ms": 1_700_000_600_000i64,
+                "changes": 3,
+                "last_ms": null,
+            }])
+        );
         assert_eq!(v["type"], "status");
         assert_eq!(v["signed_in"], true);
         assert_eq!(v["accounts"][0]["provider"], "acc");

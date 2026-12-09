@@ -9,6 +9,22 @@
     Loaded="OnLoaded"
     Unloaded="OnUnloaded">
 
+    <!-- The check queue's lines and texts (OverviewPage.Queue.cs). Styles, so they follow the theme. -->
+    <Page.Resources>
+        <Style x:Key="QueueTrack" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource ControlFillColorTertiaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+        </Style>
+        <Style x:Key="QueueName" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style x:Key="QueueSmallText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+    </Page.Resources>
+
     <ScrollViewer Padding="28,20"
                   HorizontalScrollMode="Disabled"
                   HorizontalScrollBarVisibility="Disabled"
@@ -31,10 +47,11 @@
                     BorderThickness="1"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                <Grid ColumnSpacing="20" RowSpacing="16">
+                <Grid ColumnSpacing="20" RowSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -94,12 +111,12 @@
 
                     <!--
                         When Synka next looks for changes in the cloud (status.next_check_ms),
-                        counted down here each second, and the manual check right below it.
+                        counted down here each second. The manual check sits beside Open folder.
                     -->
                     <StackPanel x:Name="CheckPanel"
                                 Grid.Row="1"
                                 Grid.Column="1"
-                                Spacing="4"
+                                Spacing="2"
                                 Visibility="Collapsed">
                         <TextBlock x:Name="CheckTimerText"
                                    Style="{StaticResource BodyStrongTextBlockStyle}"
@@ -108,8 +125,33 @@
                                    TextWrapping="Wrap"
                                    Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!--
+                        The check queue (status.queue), to the right of the status: one thin lane
+                        per project, soonest first, its bar showing how far it is through its wait,
+                        then the check and the changes it found. Built in OverviewPage.Queue.cs.
+                        An Auto column, so the text has the whole width while it is hidden.
+                    -->
+                    <StackPanel x:Name="QueuePanel"
+                                Grid.Column="2"
+                                Grid.RowSpan="3"
+                                Width="440"
+                                VerticalAlignment="Top"
+                                Spacing="2"
+                                Visibility="Collapsed"
+                                AutomationProperties.Name="{loc:T Sv='Kontrollkö', En='Check queue'}" />
+
+                    <StackPanel Grid.Row="2"
+                                Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="8">
+                        <Button x:Name="OpenFolderButton"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Content="{loc:T Sv='Öppna mappen', En='Open folder'}"
+                                Click="OnOpenFolder" />
                         <Button x:Name="SyncNowButton"
-                                Margin="0,6,0,0"
+                                Visibility="Collapsed"
                                 AutomationProperties.Name="{loc:T Sv='Synka nu', En='Sync now'}"
                                 Click="OnSyncNow">
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -120,16 +162,6 @@
                                 <KeyboardAccelerator Key="F5" />
                             </Button.KeyboardAccelerators>
                         </Button>
-                    </StackPanel>
-
-                    <StackPanel Grid.Row="2"
-                                Grid.Column="1"
-                                Orientation="Horizontal"
-                                Spacing="8">
-                        <Button x:Name="OpenFolderButton"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Content="{loc:T Sv='Öppna mappen', En='Open folder'}"
-                                Click="OnOpenFolder" />
                         <!-- Only while the engine is not running and nothing is starting it. -->
                         <Button x:Name="StartEngineButton"
                                 Style="{StaticResource AccentButtonStyle}"

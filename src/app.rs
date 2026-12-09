@@ -179,6 +179,36 @@ pub struct Status {
     pub engine_version: String,
     /// One entry per provider, in the order acc, streambim, interaxo.
     pub accounts: Vec<AccountStatus>,
+    /// Every scheduled project of a signed-in provider and its place in the check schedule,
+    /// sorted by name (the window's queue view).
+    pub queue: Vec<QueueEntry>,
+}
+
+/// One project in the check schedule (`status.queue`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct QueueEntry {
+    pub project: String,
+    /// acc | streambim | interaxo
+    pub provider: &'static str,
+    /// The project's hub: the ACC hub, StreamBIM server account (`streambim:<key>`) or
+    /// Interaxo community. The window shades the provider's colour per hub.
+    pub hub_id: String,
+    /// The hub's name as stored, for the window's tooltip.
+    pub hub: String,
+    /// waiting | checking | applying
+    pub state: &'static str,
+    /// Unix ms when its next check starts.
+    pub next_ms: i64,
+    /// Seconds to the check after the next one, as things stand: `poll_active_secs` while the
+    /// user works in the project, else 15 min, longer after failed checks.
+    pub pace_secs: u64,
+    /// Unix ms when the project leaves the fast pace; null when it is not on it.
+    pub active_until_ms: Option<i64>,
+    /// While applying: the changes being applied. Otherwise what the last check found, null
+    /// before the first check of this run.
+    pub changes: Option<usize>,
+    /// Unix ms when its last check in this run finished without error.
+    pub last_ms: Option<i64>,
 }
 
 /// One account as shown in `status.accounts`: ACC, Interaxo, or one StreamBIM account.

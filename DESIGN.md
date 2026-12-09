@@ -107,7 +107,9 @@ packaging/       AppxManifest, build_msix.ps1, new_release.ps1, make_delivery.ps
      in the last 10 min), else every 15 min (`QUIET_POLL`), also when the computer is idle and
      whatever the number of projects; ±10 % jitter; immediate poll after a local mutation, the
      user's return after 30 min idle, or "Sync now". The overview says so, so a quiet app is
-     not read as stuck.
+     not read as stuck, and draws the schedule as a queue (`status.queue`): one thin lane per
+     project, its block sliding to a sync line, held there while the check runs and showing
+     the changes it applied.
    - A failed poll waits 15 min, 30 min, then 60 min while it keeps failing on the server's
      side; with no network it retries after 30 s, doubling to 8 min (`fail_delay`).
    - A walk lists 4 folders at a time and stops at the first failure.
