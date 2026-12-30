@@ -11897,8 +11897,8 @@ pub(crate) mod tests {
             weight: 30,
         };
         assert_eq!(
-            mass_delete_instruction("Nobel Center", files),
-            "Du tog bort 30 filer i Nobel Center."
+            mass_delete_instruction("Projekt Alfa", files),
+            "Du tog bort 30 filer i Projekt Alfa."
         );
         let folder = DeleteTally {
             files: 0,
@@ -11906,8 +11906,8 @@ pub(crate) mod tests {
             weight: 41,
         };
         assert_eq!(
-            mass_delete_instruction("Nobel Center", folder),
-            "Du tog bort 1 mapp i Nobel Center. Den innehåller 40 objekt."
+            mass_delete_instruction("Projekt Alfa", folder),
+            "Du tog bort 1 mapp i Projekt Alfa. Den innehåller 40 objekt."
         );
         let both = DeleteTally {
             files: 12,
@@ -11915,8 +11915,8 @@ pub(crate) mod tests {
             weight: 80,
         };
         assert_eq!(
-            mass_delete_instruction("Nobel Center", both),
-            "Du tog bort 12 filer och 2 mappar i Nobel Center."
+            mass_delete_instruction("Projekt Alfa", both),
+            "Du tog bort 12 filer och 2 mappar i Projekt Alfa."
         );
     }
 
@@ -12044,16 +12044,16 @@ pub(crate) mod tests {
             hub: hub.into(),
         };
         let projects: HashMap<Pid, QueueProject> = [
-            (1, q(Provider::StreamBim, "Nobel", "streambim:app")),
+            (1, q(Provider::StreamBim, "Projekt Alfa", "streambim:app")),
             (2, q(Provider::StreamBim, "Hackathon", "streambim:sweden")),
-            (3, q(Provider::Acc, "Fresenius", "b.1")),
+            (3, q(Provider::Acc, "Projekt Beta", "b.1")),
             (4, q(Provider::StreamBim, "Publika", "streambim:app")),
         ]
         .into();
         for pid in 1..=4 {
             st.next_due.insert(pid, now + Duration::from_secs(60 * pid as u64));
         }
-        // Nobel: worked in a minute ago, now writing 3 changes.
+        // Projekt Alfa: worked in a minute ago, now writing 3 changes.
         st.activity.insert(1, now - Duration::from_secs(60));
         st.polling.insert(1);
         st.applying.insert(1, 3);
@@ -12064,16 +12064,16 @@ pub(crate) mod tests {
         st.fails.insert(4, 2);
         let q = queue_entries_at(&st, &projects, &[Provider::StreamBim], 30, false);
         let names: Vec<&str> = q.iter().map(|e| e.project.as_str()).collect();
-        assert_eq!(names, ["Hackathon", "Nobel", "Publika"], "ACC is signed out");
-        let (hack, nobel, publika) = (&q[0], &q[1], &q[2]);
+        assert_eq!(names, ["Hackathon", "Projekt Alfa", "Publika"], "ACC is signed out");
+        let (hack, alfa, publika) = (&q[0], &q[1], &q[2]);
         assert_eq!(
-            (nobel.state, nobel.changes, nobel.pace_secs),
+            (alfa.state, alfa.changes, alfa.pace_secs),
             ("applying", Some(3), 30)
         );
-        assert!(nobel.active_until_ms.is_some());
+        assert!(alfa.active_until_ms.is_some());
         assert_eq!(hack.state, "waiting");
         assert_eq!(
-            (hack.hub_id.as_str(), nobel.hub_id.as_str()),
+            (hack.hub_id.as_str(), alfa.hub_id.as_str()),
             ("streambim:sweden", "streambim:app"),
             "regions are told apart"
         );
@@ -12189,7 +12189,7 @@ pub(crate) mod tests {
     fn a_set_aside_project_folder_frees_the_path_and_keeps_its_files() {
         let f = fixture("set-aside-project");
         let ifc = f.dir.join("IFC");
-        std::fs::create_dir_all(ifc.join("Slussen")).unwrap();
+        std::fs::create_dir_all(ifc.join("Etapp 1")).unwrap();
         std::fs::write(ifc.join("model.ifc"), b"local model").unwrap();
         let set = reset::set_aside_project_dir(&f.ctx, &f.p)
             .unwrap()
@@ -12235,7 +12235,7 @@ pub(crate) mod tests {
             .store
             .set_populated(f.p.pid, PROJECT_ROOT_ID, false)
             .unwrap();
-        std::fs::create_dir_all(f.dir.join("IFC").join("Slussen")).unwrap();
+        std::fs::create_dir_all(f.dir.join("IFC").join("Etapp 1")).unwrap();
         std::fs::create_dir_all(f.dir.join("SHAREPOINT")).unwrap();
         let hub_dir = f.pdir.parent().unwrap().to_path_buf();
         let engine = Engine::new(f.ctx.clone());
@@ -12318,7 +12318,7 @@ pub(crate) mod tests {
         let old_project = hub.join("Gammalt projekt");
         let old_hub = root.join("StreamBIM");
         std::fs::create_dir_all(&old_project).unwrap();
-        std::fs::create_dir_all(old_hub.join("Europe").join("Nobel Center").join("Dokument"))
+        std::fs::create_dir_all(old_hub.join("Europe").join("Projekt Alfa").join("Dokument"))
             .unwrap();
         std::fs::create_dir_all(hub.join(".synka-reset-20261111-120000-Köpmannen")).unwrap();
         std::fs::write(root.join("desktop.ini"), b"").unwrap();
@@ -12333,15 +12333,15 @@ pub(crate) mod tests {
 
         // A project of another service in use keeps that service and hub folder; only their
         // other folders go.
-        let mut nobel = f.p.clone();
-        nobel.project_id = "s.nobel".into();
-        nobel.provider = Provider::StreamBim;
-        nobel.hub_id = "streambim:app".into();
-        nobel.hub_name = "StreamBIM".into();
-        nobel.name = "Nobel Center".into();
-        f.ctx.store.upsert_project(&nobel).unwrap();
+        let mut alfa = f.p.clone();
+        alfa.project_id = "s.alfa".into();
+        alfa.provider = Provider::StreamBim;
+        alfa.hub_id = "streambim:app".into();
+        alfa.hub_name = "StreamBIM".into();
+        alfa.name = "Projekt Alfa".into();
+        f.ctx.store.upsert_project(&alfa).unwrap();
         // Before service folders, the StreamBIM hub folder held the projects directly.
-        let before = root.join("StreamBIM").join("Nobel Center");
+        let before = root.join("StreamBIM").join("Projekt Alfa");
         std::fs::create_dir_all(before.join("Dokument")).unwrap();
         let mut found = orphan_dirs(&f.ctx);
         found.sort();
@@ -12358,8 +12358,8 @@ pub(crate) mod tests {
     fn startup_sweep_removes_unowned_folders_but_never_the_sync_root() {
         let f = fixture("sweep");
         let root = f.ctx.paths.sync_root.clone();
-        let old = root.join("StreamBIM").join("Nobel Center").join("Dokument");
-        std::fs::create_dir_all(old.join("IFC").join("Slussen")).unwrap();
+        let old = root.join("StreamBIM").join("Projekt Alfa").join("Dokument");
+        std::fs::create_dir_all(old.join("IFC").join("Etapp 1")).unwrap();
         std::fs::write(old.join("IFC").join("model.ifc"), b"stale copy").unwrap();
         let (names, saved, dest) = sweep_orphans(&f.ctx);
         assert_eq!(names, vec!["StreamBIM".to_string()]);
@@ -12367,7 +12367,7 @@ pub(crate) mod tests {
         let dest = dest.expect("rescue folder");
         assert_eq!(
             std::fs::read(
-                dest.join("Nobel Center")
+                dest.join("Projekt Alfa")
                     .join("Dokument")
                     .join("IFC")
                     .join("model.ifc")

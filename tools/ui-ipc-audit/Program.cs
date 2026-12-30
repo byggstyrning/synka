@@ -241,10 +241,10 @@ internal static class Program
         var serving = Serve(client, pipes.Window);
         await pipes.AckHello();
 
-        await pipes.Writer.WriteLineAsync("""{"type":"status","signed_in":true,"user":null,"state":"synced","queue":[{"project":"Nobel Center","provider":"streambim","state":"applying","next_ms":1700000030000,"pace_secs":30,"active_until_ms":1700000600000,"changes":3,"last_ms":null},{"project":"Publika","provider":"streambim","state":"waiting","next_ms":1700000900000,"pace_secs":900,"active_until_ms":null,"changes":0,"last_ms":1700000000000}]}""");
+        await pipes.Writer.WriteLineAsync("""{"type":"status","signed_in":true,"user":null,"state":"synced","queue":[{"project":"Projekt Alfa","provider":"streambim","state":"applying","next_ms":1700000030000,"pace_secs":30,"active_until_ms":1700000600000,"changes":3,"last_ms":null},{"project":"Publika","provider":"streambim","state":"waiting","next_ms":1700000900000,"pace_secs":900,"active_until_ms":null,"changes":0,"last_ms":1700000000000}]}""");
         await Until(() => client.Status?.Queue?.Count == 2);
         var q = client.Status!.Queue!;
-        Require(q[0] is { Project: "Nobel Center", State: "applying", Changes: 3, PaceSecs: 30, LastMs: null },
+        Require(q[0] is { Project: "Projekt Alfa", State: "applying", Changes: 3, PaceSecs: 30, LastMs: null },
             "The applying entry was not read as sent");
         Require(q[1] is { State: "waiting", NextMs: 1700000900000, ActiveUntilMs: null, LastMs: 1700000000000 },
             "The waiting entry was not read as sent");

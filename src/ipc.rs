@@ -1538,7 +1538,7 @@ mod tests {
                 host: None,
             }],
             queue: vec![crate::app::QueueEntry {
-                project: "Nobel Center".into(),
+                project: "Projekt Alfa".into(),
                 provider: "streambim",
                 hub_id: "streambim:app".into(),
                 hub: "StreamBIM".into(),
@@ -1554,7 +1554,7 @@ mod tests {
         assert_eq!(
             v["queue"],
             json!([{
-                "project": "Nobel Center",
+                "project": "Projekt Alfa",
                 "provider": "streambim",
                 "hub_id": "streambim:app",
                 "hub": "StreamBIM",

@@ -12,7 +12,7 @@
 //! Every populated folder is still listed at least every `full_every`, after "Sync now" and on the
 //! first poll after start. It grows with the folder count, so full walks take at most a third of
 //! the install's budget for the provider. A remote change in a folder nobody works in shows up
-//! within 5 to 60 minutes on StreamBIM (Nobel, about 600 folders: 15) and 15 to 60 on ACC. When a poll finds that an item has left an
+//! within 5 to 60 minutes on StreamBIM (15 for a large project) and 15 to 60 on ACC. When a poll finds that an item has left an
 //! active folder, it lists the quiet folders too before it applies anything. The item may have
 //! moved into one of them, and only a full listing keeps that a move. Otherwise it would be
 //! deleted locally and come back as a new item at the next full walk.
@@ -66,7 +66,7 @@ pub(crate) fn per_folder(provider: Provider) -> bool {
 
 /// How often a project of `provider` with `folders` populated folders lists all of them: three
 /// times what one full walk takes at the install's budget, between the provider's floor and 60
-/// minutes. ACC, 970 folders at 100 a minute: every 29 minutes. StreamBIM, 600 folders at 120 a
+/// minutes. ACC, 1,000 folders at 100 a minute: every 30 minutes. StreamBIM, 600 folders at 120 a
 /// minute: every 15 minutes.
 pub(crate) fn full_every(provider: Provider, folders: usize) -> Duration {
     let floor = match provider {
@@ -262,13 +262,13 @@ mod tests {
     fn an_acc_full_walk_interval_grows_with_its_folders() {
         let min = |m: u64| Duration::from_secs(m * 60);
         assert_eq!(full_every(Provider::StreamBim, 9), FULL_EVERY, "StreamBIM's floor");
-        assert_eq!(full_every(Provider::StreamBim, 600), min(15), "Nobel");
+        assert_eq!(full_every(Provider::StreamBim, 600), min(15), "large");
         assert_eq!(full_every(Provider::StreamBim, 20_000), min(60));
         assert_eq!(full_every(Provider::Interaxo, 600), FULL_EVERY);
         assert_eq!(full_every(Provider::Acc, 7), min(15), "a small project: the floor");
-        // 973 folders take 9.7 minutes at 100 a minute; three times that.
-        let opera = full_every(Provider::Acc, 973);
-        assert!(opera > min(29) && opera < min(30), "{opera:?}");
+        // 980 folders take 9.8 minutes at 100 a minute; three times that.
+        let large = full_every(Provider::Acc, 980);
+        assert!(large > min(29) && large < min(30), "{large:?}");
         assert_eq!(full_every(Provider::Acc, 20_000), min(60), "the ceiling");
     }
 }

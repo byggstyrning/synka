@@ -297,8 +297,8 @@ pub async fn folder_contents(
 pub type DocsByFolder = HashMap<String, Vec<Item>>;
 
 /// Every live document of the project in one paged listing (`page[limit]` 500), grouped by
-/// `relationships.parent`. For Nobel (about 2,100 documents) that is 5 requests, where listing
-/// each folder on its own costs 5 per folder.
+/// `relationships.parent`. For a large project that is a handful of requests, where listing
+/// each folder on its own costs at least one request per folder.
 ///
 /// Also the server's `meta.timestamp` of the first page (epoch ns), when it gave one: the cursor
 /// for `changes_since` after a walk built on this listing.
