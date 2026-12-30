@@ -45,5 +45,5 @@ fi
 
 wine=$(command -v wine64 || command -v wine || echo /usr/lib/wine/wine64)
 winepath="Z:$(realpath "$stub_dir" | tr / '\\')"
-# A UTF-8 locale lets Wine create the non-ASCII names the tests use (Köpmannen, Över).
+# A UTF-8 locale lets Wine create the non-ASCII names the tests use (Testprojekt Ö, Över).
 LANG=C.UTF-8 LC_ALL=C.UTF-8 WINEDEBUG=-all WINEPATH="$winepath" "$wine" "$exe" "$@"

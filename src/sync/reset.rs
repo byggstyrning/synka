@@ -844,13 +844,13 @@ mod tests {
         let f = crate::sync::tests::fixture("rescue-revit-backup");
         let aside = f
             .pdir
-            .with_file_name(".synka-reset-20261017-101010-Köpmannen");
+            .with_file_name(".synka-reset-20261017-101010-Testprojekt Ö");
         std::fs::create_dir_all(aside.join("model_backup")).unwrap();
         std::fs::write(aside.join("model_backup").join("0001.rvt"), b"revit backup").unwrap();
         std::fs::write(aside.join("model.sv$"), b"recovery bytes").unwrap();
         std::fs::write(aside.join("LÄS MIG.txt"), b"user notes").unwrap();
 
-        let (saved, dest) = finish(&f.ctx, &aside, "Köpmannen");
+        let (saved, dest) = finish(&f.ctx, &aside, "Testprojekt Ö");
         let dest = dest.unwrap();
         assert_eq!(saved, 3);
         assert_eq!(
@@ -872,10 +872,10 @@ mod tests {
 
         let next_aside = f
             .pdir
-            .with_file_name(".synka-reset-20261017-101011-Köpmannen");
+            .with_file_name(".synka-reset-20261017-101011-Testprojekt Ö");
         std::fs::create_dir_all(&next_aside).unwrap();
         std::fs::write(next_aside.join("model.sv$"), b"new recovery bytes").unwrap();
-        let (next_saved, next_dest) = finish(&f.ctx, &next_aside, "Köpmannen");
+        let (next_saved, next_dest) = finish(&f.ctx, &next_aside, "Testprojekt Ö");
         let next_dest = next_dest.unwrap();
         assert_eq!(next_saved, 1);
         assert_ne!(

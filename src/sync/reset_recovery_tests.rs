@@ -337,7 +337,7 @@ fn resilience_reset_aside_collision_preserves_both_complete_copies() {
     let f = fixture("reset-aside-collision");
     let source_file = f.dir.join("synthetic-model.rvt");
     std::fs::write(&source_file, b"new unsynced bytes").unwrap();
-    let base = ".synka-reset-20261019-101010-Köpmannen";
+    let base = ".synka-reset-20261019-101010-Testprojekt Ö";
     let previous = f.pdir.with_file_name(base);
     std::fs::create_dir(&previous).unwrap();
     std::fs::write(previous.join("older-model.rvt"), b"previous unsynced bytes").unwrap();

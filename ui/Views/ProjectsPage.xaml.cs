@@ -1016,8 +1016,8 @@ public sealed partial class ProjectsPage : Page
     }
 
     /// <summary>
-    /// Lowercases and strips diacritics and combining marks, so "Köpmannen"
-    /// becomes "kopmannen" and matches the same way the user types it.
+    /// Lowercases and strips diacritics and combining marks, so "Testprojekt Ö"
+    /// becomes "testprojekt o" and matches the same way the user types it.
     /// </summary>
     private static string Normalize(string? text)
     {

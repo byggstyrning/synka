@@ -144,9 +144,9 @@ mod tests {
             "model.0001.rfa",
             "x.rvt.slog",
             "x.slog",
-            "Kopmannen.rvt.dwl2",
-            "Kopmannen_backup",
-            "Kopmannen.rvt_backup",
+            "Testprojekt.rvt.dwl2",
+            "Testprojekt_backup",
+            "Testprojekt.rvt_backup",
         ] {
             assert!(ignored_name(n), "should ignore {n:?}");
         }
@@ -155,16 +155,16 @@ mod tests {
     #[test]
     fn keeps_normal_files() {
         for n in [
-            "Kopmannen.rvt",
+            "Testprojekt.rvt",
             "ritning.pdf",
-            "Köpmannen - fasad.ifc",
+            "Testprojekt Ö - fasad.ifc",
             "abc.0001.txt",
             "A1B2C3D",
             "A1B2C3D4E",
             "A1B2C3DG",
             "model.001.rvt",
             "model.00001.rvt",
-            "Kopmannen.rfa",
+            "Testprojekt.rfa",
             "Plan.dwg",
             "temperature.txt",
             "backup-plan.pdf",
@@ -176,13 +176,13 @@ mod tests {
 
     #[test]
     fn components_and_attributes() {
-        assert!(ignored(Path::new("Hus/Kopmannen.rvt_backup/x.rvt"), 0));
-        assert!(ignored(Path::new("Hus/Kopmannen_backup/x.rvt"), 0));
+        assert!(ignored(Path::new("Hus/Testprojekt.rvt_backup/x.rvt"), 0));
+        assert!(ignored(Path::new("Hus/Testprojekt_backup/x.rvt"), 0));
         assert!(ignored(Path::new("Hus/ritning.pdf"), ATTR_HIDDEN));
         assert!(ignored(Path::new("Hus/ritning.pdf"), ATTR_TEMPORARY));
         assert!(!ignored(Path::new("Hus/ritning.pdf"), 0x20));
-        assert!(!ignored(Path::new("Hus/Kopmannen.rvt"), 0));
-        assert!(!ignored(&PathBuf::from("Köpmannen - fasad.ifc"), 0));
+        assert!(!ignored(Path::new("Hus/Testprojekt.rvt"), 0));
+        assert!(!ignored(&PathBuf::from("Testprojekt Ö - fasad.ifc"), 0));
         assert!(!ignored(Path::new(""), 0));
     }
 }

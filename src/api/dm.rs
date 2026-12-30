@@ -973,8 +973,8 @@ mod tests {
             pid: 7,
             hub_id: "b.hub-1".into(),
             hub_name: "Hub".into(),
-            project_id: "b.c3745078-aaaa".into(),
-            name: "Kopmannen".into(),
+            project_id: "b.12345678-aaaa".into(),
+            name: "Testprojekt".into(),
             root_folder_urn: "urn:adsk.wipemea:fs.folder:co.ROOT".into(),
             urn_ns: "wipemea".into(),
             tops: vec![],
@@ -995,7 +995,7 @@ mod tests {
             "urn%3Aadsk.wipemea%3Adm.lineage%3AAbC-1_2.~"
         );
         assert_eq!(pct("a b/ç"), "a%20b%2F%C3%A7");
-        assert_eq!(pct("b.c3745078-aaaa"), "b.c3745078-aaaa");
+        assert_eq!(pct("b.12345678-aaaa"), "b.12345678-aaaa");
     }
 
     #[test]
@@ -1126,7 +1126,7 @@ mod tests {
             pct(&p.lineage_urn("ABC")),
             "urn%3Aadsk.wipemea%3Adm.lineage%3AABC"
         );
-        assert_eq!(project_base(&p), "/data/v1/projects/b.c3745078-aaaa");
+        assert_eq!(project_base(&p), "/data/v1/projects/b.12345678-aaaa");
     }
 
     #[test]

@@ -11319,7 +11319,7 @@ pub(crate) mod tests {
     pub(crate) struct Fixture {
         pub(crate) ctx: CtxRef,
         pub(crate) p: Project,
-        /// The project directory (`...\Byggstyrning\Köpmannen`).
+        /// The project directory (`...\Byggstyrning\Testprojekt Ö`).
         pub(crate) pdir: PathBuf,
         /// Its top folder "Project Files" (row "co.ROOT"), where the tests work.
         pub(crate) dir: PathBuf,
@@ -11428,7 +11428,7 @@ pub(crate) mod tests {
             hub_id: "b.hub".into(),
             hub_name: "Byggstyrning".into(),
             project_id: "b.proj".into(),
-            name: "Köpmannen".into(),
+            name: "Testprojekt Ö".into(),
             root_folder_urn: "urn:adsk.wipemea:fs.folder:co.ROOT".into(),
             urn_ns: "wipemea".into(),
             tops: vec![TopFolder {
@@ -11452,7 +11452,7 @@ pub(crate) mod tests {
                 &p,
                 PROJECT_ROOT_ID,
                 None,
-                "Köpmannen",
+                "Testprojekt Ö",
                 Kind::ProjectRoot,
             ))
             .unwrap();
@@ -12124,11 +12124,11 @@ pub(crate) mod tests {
         let f = fixture("rescue");
         let aside = f
             .pdir
-            .with_file_name(".synka-reset-20261016-101010-Köpmannen");
+            .with_file_name(".synka-reset-20261016-101010-Testprojekt Ö");
         std::fs::create_dir_all(aside.join("Ritningar")).unwrap();
         std::fs::write(aside.join("Ritningar").join("plan.dwg"), b"local edit").unwrap();
         std::fs::write(aside.join("Ritningar").join("~$plan.dwg"), b"lock").unwrap();
-        let (saved, dest) = reset::finish(&f.ctx, &aside, "Köpmannen");
+        let (saved, dest) = reset::finish(&f.ctx, &aside, "Testprojekt Ö");
         assert_eq!(
             saved, 2,
             "ignored lock files are local-only and must also be rescued"
@@ -12145,7 +12145,7 @@ pub(crate) mod tests {
         );
         let readme = std::fs::read_to_string(dest.join("LÄS MIG.txt")).unwrap();
         assert!(
-            readme.contains("Köpmannen byggdes om")
+            readme.contains("Testprojekt Ö byggdes om")
                 && readme.contains(&format!("Ritningar{}plan.dwg", std::path::MAIN_SEPARATOR)),
             "{readme}"
         );
@@ -12157,13 +12157,13 @@ pub(crate) mod tests {
         let f = fixture("leftover");
         let aside = f
             .pdir
-            .with_file_name(".synka-reset-20261016-101010-Köpmannen");
+            .with_file_name(".synka-reset-20261016-101010-Testprojekt Ö");
         std::fs::create_dir_all(&aside).unwrap();
         let found = reset::leftovers(&f.ctx);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].1, "Köpmannen");
+        assert_eq!(found[0].1, "Testprojekt Ö");
         assert!(ignore::ignored_name(
-            ".synka-reset-20261016-101010-Köpmannen"
+            ".synka-reset-20261016-101010-Testprojekt Ö"
         ));
     }
 
@@ -12216,7 +12216,8 @@ pub(crate) mod tests {
         );
         let readme = std::fs::read_to_string(dest.join("LÄS MIG.txt")).unwrap();
         assert!(
-            readme.contains("Mappen Köpmannen i synkmappen innehöll filer som inte var synkade"),
+            readme
+                .contains("Mappen Testprojekt Ö i synkmappen innehöll filer som inte var synkade"),
             "{readme}"
         );
         assert!(!aside.exists(), "the set-aside copy is still there");
@@ -12286,27 +12287,29 @@ pub(crate) mod tests {
         let mut p = fixture("service-dirs").p;
         assert_eq!(
             project_dir(root, &p),
-            root.join("Forma").join("Byggstyrning").join("Köpmannen")
+            root.join("Forma")
+                .join("Byggstyrning")
+                .join("Testprojekt Ö")
         );
         p.provider = Provider::StreamBim;
         p.hub_id = "streambim:sweden".into();
         p.hub_name = "StreamBIM Sweden".into();
         assert_eq!(
             project_dir(root, &p),
-            root.join("StreamBIM").join("Sweden").join("Köpmannen")
+            root.join("StreamBIM").join("Sweden").join("Testprojekt Ö")
         );
         assert!(project_matches(
             &p,
             &[
                 "streambim".into(),
                 "sweden".into(),
-                "köpmannen".into(),
+                "testprojekt ö".into(),
                 "a.pdf".into()
             ]
         ));
         assert!(!project_matches(
             &p,
-            &["Forma".into(), "Sweden".into(), "Köpmannen".into()]
+            &["Forma".into(), "Sweden".into(), "Testprojekt Ö".into()]
         ));
     }
 
@@ -12320,11 +12323,12 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&old_project).unwrap();
         std::fs::create_dir_all(old_hub.join("Europe").join("Projekt Alfa").join("Dokument"))
             .unwrap();
-        std::fs::create_dir_all(hub.join(".synka-reset-20261111-120000-Köpmannen")).unwrap();
+        std::fs::create_dir_all(hub.join(".synka-reset-20261111-120000-Testprojekt Ö")).unwrap();
         std::fs::write(root.join("desktop.ini"), b"").unwrap();
         // A hub folder of the layout before service folders (`Synka\<hub>\<project>`).
         let before_services = root.join("Byggstyrning");
-        std::fs::create_dir_all(before_services.join("Köpmannen").join("Project Files")).unwrap();
+        std::fs::create_dir_all(before_services.join("Testprojekt Ö").join("Project Files"))
+            .unwrap();
         let mut found = orphan_dirs(&f.ctx);
         found.sort();
         let mut expected = vec![old_project, old_hub, before_services];
@@ -12684,7 +12688,7 @@ pub(crate) mod tests {
         assert_eq!(
             std::fs::read(
                 dest.join("Byggstyrning")
-                    .join("Köpmannen")
+                    .join("Testprojekt Ö")
                     .join("Project Files")
                     .join("ny fil.docx")
             )
@@ -12973,7 +12977,7 @@ pub(crate) mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with("Köpmannen borttaget i ACC"));
+            .starts_with("Testprojekt Ö borttaget i ACC"));
         let saved = rescue.join("Project Files").join("Arkiv");
         assert_eq!(std::fs::read(saved.join("f1.pdf")).unwrap(), b"one");
         assert_eq!(std::fs::read(saved.join("f2.pdf")).unwrap(), b"two");

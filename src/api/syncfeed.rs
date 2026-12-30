@@ -390,8 +390,8 @@ mod tests {
             pid: 3,
             hub_id: "b.hub-1".into(),
             hub_name: "Hub".into(),
-            project_id: "b.c3745078-aaaa".into(),
-            name: "Kopmannen".into(),
+            project_id: "b.12345678-aaaa".into(),
+            name: "Testprojekt".into(),
             root_folder_urn: "urn:adsk.wipemea:fs.folder:co.ROOT".into(),
             urn_ns: "wipemea".into(),
             tops: vec![TopFolder {

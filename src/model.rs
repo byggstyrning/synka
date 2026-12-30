@@ -128,7 +128,7 @@ pub struct Project {
     /// DM hub id, e.g. "b.4d68920b-...".
     pub hub_id: String,
     pub hub_name: String,
-    /// DM project id, e.g. "b.c3745078-...".
+    /// DM project id, e.g. "b.12345678-...".
     pub project_id: String,
     pub name: String,
     /// Full URN of the first top folder, e.g. "urn:adsk.wipemea:fs.folder:co.xxx" (where

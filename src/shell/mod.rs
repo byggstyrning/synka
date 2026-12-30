@@ -500,7 +500,7 @@ mod tests {
             .upsert_project(&project(
                 "b.p1",
                 "Byggstyrning AB",
-                "Köpmannen: A/B",
+                "Testprojekt Ö: A/B",
                 "co.root",
             ))
             .unwrap();
@@ -512,7 +512,7 @@ mod tests {
                 pid,
                 PROJECT_ROOT_ID,
                 None,
-                "Köpmannen: A/B",
+                "Testprojekt Ö: A/B",
                 Kind::ProjectRoot,
             ))
             .unwrap();
@@ -545,37 +545,37 @@ mod tests {
         let at =
             |rel: &str| resolve_in(&store, root, &root.join(rel)).map(|(p, it)| (p.pid, it.id));
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B"),
             Some((pid, PROJECT_ROOT_ID.into()))
         );
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\project files"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\project files"),
             Some((pid, "co.root".into()))
         );
         assert_eq!(
-            at(r"forma\byggstyrning ab\KÖPMANNEN_ A_B\Project Files\ritningar_"),
+            at(r"forma\byggstyrning ab\TESTPROJEKT ö_ A_B\Project Files\ritningar_"),
             Some((pid, "co.f".into()))
         );
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\plan.rvt"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\Project Files\Ritningar_\plan.rvt"),
             Some((pid, "lin1".into()))
         );
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\old.dwg"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\Project Files\Ritningar_\old.dwg"),
             None,
             "deleted rows are skipped"
         );
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Project Files\Ritningar_\Plan.RVT\x"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\Project Files\Ritningar_\Plan.RVT\x"),
             None,
             "below a file"
         );
         assert_eq!(
-            at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Ritningar_"),
+            at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\Ritningar_"),
             None,
             "not directly in the project directory"
         );
-        assert_eq!(at(r"Forma\Byggstyrning AB\Köpmannen_ A_B\Saknas"), None);
+        assert_eq!(at(r"Forma\Byggstyrning AB\Testprojekt Ö_ A_B\Saknas"), None);
         assert_eq!(at(r"Forma\Byggstyrning AB"), None, "hub dir");
         assert_eq!(at("Forma"), None, "service dir");
         assert_eq!(at(""), None, "sync root");

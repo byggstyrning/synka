@@ -1,8 +1,8 @@
 # Synka roadmap
 
 Handoff document for the next agent. Read `DESIGN.md`, `docs/IPC.md` and `docs/specs/` first.
-Everything marked **verified** was measured on this machine against the real ACC project
-*Köpmannen* (sync root `%USERPROFILE%\Synka`).
+Everything marked **verified** was measured on this machine against a test project in ACC
+(sync root `%USERPROFILE%\Synka`).
 
 ## Where things stand (2026-10-16, after the hardening pass, and the 2026-10 legal review)
 
@@ -90,7 +90,7 @@ Interaxo (a test client from Interaxo support):
 ## Since the hardening pass
 
 - **Real project layout**: the project folder holds the project's top folders as in ACC:
-  `Köpmannen\Project Files\...`. A user with access to only some folders
+  `Testprojekt\Project Files\...`. A user with access to only some folders
   inside Project Files (a consultant's discipline folders) sees each of them in the project
   folder. Top folders come from `topFolders?projectFilesOnly=true`, are refreshed every 6 h,
   cannot be deleted/renamed from Explorer, and nothing can be created or moved directly into
@@ -127,7 +127,7 @@ Interaxo (a test client from Interaxo support):
 
 1. CI is green (engine tests, clippy `-D warnings`, MSIX build). Then install the CI artifact.
 2. Uninstall any package of the app under an earlier package identity (Install.cmd offers it);
-   install; sign in; subscribe *Köpmannen*; browse, open, edit, save from Word, AutoCAD and
+   install; sign in; subscribe a test project; browse, open, edit, save from Word, AutoCAD and
    Revit: each save is a **new version**, not a new file.
 3. Conflict: edit a file locally while someone uploads a new version → both files exist.
 4. Delete 30 files in Explorer → the window asks; "Återställ" brings them back.
@@ -137,7 +137,7 @@ Interaxo (a test client from Interaxo support):
    folders inside `%USERPROFILE%\Synka`; availability and status render after pin/unpin.
 7. Updates: with `update_channel` unset, the window shows updates as off and the engine never
    checks. With a test channel set, a signed build installs and the engine comes back.
-8. Layout: Köpmannen shows `Project Files` as in ACC. With a consultant account
+8. Layout: the test project shows `Project Files` as in ACC. With a consultant account
    that only reaches some folders, each appears in the project folder. A file saved directly
    in the project folder stays local with a notice; deleting or renaming `Project Files`
    is refused.
@@ -173,7 +173,7 @@ Interaxo (a test client from Interaxo support):
 5. **Lock-aware read-only**: done (files locked by someone else are read-only; your own
    locks stay writable). Verify with a colleague's lock.
 6. **Revit/AutoCAD friendliness**: keep `.rvt` temp and backup files out of uploads (ignore
-   rules exist; add tests with real Revit backup names from `Kopmannen`).
+   rules exist; add tests with real Revit backup names from a test project).
 7. **Bandwidth limit** setting for uploads and downloads (token bucket in the HTTP layer).
 8. **Multiple accounts / hubs** in one sync root: today the root is per Windows user; the
    sync-root id already contains the user id, so extend the hub layer, not the registration.

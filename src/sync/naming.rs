@@ -148,8 +148,8 @@ mod tests {
         assert_eq!(sanitize_name("..."), "_");
         assert_eq!(sanitize_name("Projekt 1 "), "Projekt 1");
         assert_eq!(
-            sanitize_name("Köpmannen - fasad.ifc"),
-            "Köpmannen - fasad.ifc"
+            sanitize_name("Testprojekt Ö - fasad.ifc"),
+            "Testprojekt Ö - fasad.ifc"
         );
     }
 
@@ -194,12 +194,12 @@ mod tests {
             "plan (konflikt 2026-10-16 1200).dwg"
         );
         assert_eq!(
-            conflict_name("Kopmannen.rvt", "2026-10-16 1405"),
-            "Kopmannen (konflikt 2026-10-16 1405).rvt"
+            conflict_name("Testprojekt.rvt", "2026-10-16 1405"),
+            "Testprojekt (konflikt 2026-10-16 1405).rvt"
         );
         assert_eq!(
-            conflict_name("Köpmannen - fasad.ifc", "t"),
-            "Köpmannen - fasad (konflikt t).ifc"
+            conflict_name("Testprojekt Ö - fasad.ifc", "t"),
+            "Testprojekt Ö - fasad (konflikt t).ifc"
         );
         assert_eq!(conflict_name("README", "t"), "README (konflikt t)");
         assert_eq!(conflict_name(".gitignore", "t"), ".gitignore (konflikt t)");

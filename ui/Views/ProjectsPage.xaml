@@ -29,7 +29,7 @@
                        Style="{StaticResource TitleTextBlockStyle}" />
 
             <!-- Filter and refresh. The filter ignores case and accents, so
-                 "kopmannen" finds "Köpmannen". Esc clears it; F5 refreshes. -->
+                 "testprojekt o" finds "Testprojekt Ö". Esc clears it; F5 refreshes. -->
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
